@@ -279,7 +279,7 @@ export const TaskBoardView: React.FC<TaskBoardViewProps> = ({
           <span className="text-[11px] text-ink-3">Sprint Velocity</span>
           <div className="w-32 h-2 rounded-full surface-subtle overflow-hidden">
             <div
-              className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-emerald-500 transition-all duration-300"
+              className="h-full rounded-full bg-gradient-to-r from-[#59B347] via-[#8DC440] to-[#F0E113] transition-all duration-300"
               style={{ width: `${progressPct}%` }}
             />
           </div>

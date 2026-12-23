@@ -2,34 +2,53 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* DynoMoves Official Brand Scale (#59B347 Leaf Green · #8DC440 Lime · #F0E113 Solar Yellow) */
+@theme {
+  --color-indigo-50: #f4fbe8;
+  --color-indigo-100: #e5f5cb;
+  --color-indigo-200: #cceb9d;
+  --color-indigo-300: #aade64;
+  --color-indigo-400: #8dc440;
+  --color-indigo-500: #59b347;
+  --color-indigo-600: #469936;
+  --color-indigo-700: #36782a;
+  --color-indigo-800: #2c5f24;
+  --color-indigo-900: #255020;
+  --color-indigo-950: #112c0e;
+}
+
 :root {
   --bg-canvas: #ffffff;
-  --bg-sidebar: #f6f7fb;
+  --bg-sidebar: #f5f8f2;
   --bg-surface: #ffffff;
-  --bg-subtle: #f1f3f9;
-  --bg-hover: #eaeef7;
-  --border-subtle: rgba(15, 23, 42, 0.09);
-  --border-strong: rgba(15, 23, 42, 0.16);
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
-  --accent: #5b5ef4;
-  --accent-soft: rgba(91, 94, 244, 0.11);
+  --bg-subtle: #edf3e7;
+  --bg-hover: #e3edd9;
+  --border-subtle: rgba(22, 42, 20, 0.09);
+  --border-strong: rgba(22, 42, 20, 0.17);
+  --text-primary: #111b12;
+  --text-secondary: #435544;
+  --text-muted: #667a67;
+  --accent: #59b347;
+  --accent-lime: #8dc440;
+  --accent-yellow: #f0e113;
+  --accent-soft: rgba(89, 179, 71, 0.12);
 }
 
 .dark {
-  --bg-canvas: #0b0d12;
-  --bg-sidebar: #10131b;
-  --bg-surface: #151924;
-  --bg-subtle: #1a1f2d;
-  --bg-hover: #212738;
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.15);
-  --text-primary: #f1f5f9;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
-  --accent: #6366f1;
-  --accent-soft: rgba(99, 102, 241, 0.16);
+  --bg-canvas: #0a0f0c;
+  --bg-sidebar: #0e1511;
+  --bg-surface: #131c16;
+  --bg-subtle: #19241d;
+  --bg-hover: #213026;
+  --border-subtle: rgba(141, 196, 64, 0.12);
+  --border-strong: rgba(141, 196, 64, 0.22);
+  --text-primary: #f2f7f1;
+  --text-secondary: #9eb3a0;
+  --text-muted: #6d836f;
+  --accent: #8dc440;
+  --accent-lime: #8dc440;
+  --accent-yellow: #f0e113;
+  --accent-soft: rgba(141, 196, 64, 0.16);
 }
 
 * {
@@ -63,12 +82,12 @@ body,
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(100, 116, 139, 0.25);
+  background: rgba(141, 196, 64, 0.25);
   border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(100, 116, 139, 0.45);
+  background: rgba(141, 196, 64, 0.45);
 }
 
 /* Surface utility helpers */

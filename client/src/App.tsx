@@ -417,9 +417,11 @@ export function App() {
   if (booting) {
     return (
       <div className="h-screen surface-canvas flex flex-col items-center justify-center gap-3 text-ink-2">
-        <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-indigo-500 to-cyan-500 flex items-center justify-center text-white animate-pulse">
-          <Zap className="w-5 h-5 fill-current" />
-        </div>
+        <img
+          src="/icon.png"
+          alt="DynoMoves"
+          className="w-12 h-12 object-contain animate-pulse"
+        />
         <div className="text-xs font-medium">Loading DynoMoves Workspace...</div>
       </div>
     );
@@ -452,8 +454,8 @@ export function App() {
         >
           <Menu className="w-5 h-5" />
         </button>
-        <div className="flex items-center gap-2 font-bold text-sm">
-          <Zap className="w-4 h-4 text-indigo-500 fill-current" /> DynoMoves
+        <div className="flex items-center gap-2">
+          <img src="/logo.png" alt="DynoMoves" className="h-4.5 w-auto object-contain" />
         </div>
         <div className="w-9" />
       </div>

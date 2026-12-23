@@ -96,8 +96,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   return (
     <div className="min-h-screen surface-canvas text-ink flex flex-col lg:flex-row relative overflow-hidden">
       {/* Subtle ambient background glows */}
-      <div className="pointer-events-none absolute -top-40 -left-40 w-[520px] h-[520px] rounded-full bg-indigo-500/12 blur-[120px]" />
-      <div className="pointer-events-none absolute -bottom-40 -right-40 w-[520px] h-[520px] rounded-full bg-cyan-500/10 blur-[120px]" />
+      <div className="pointer-events-none absolute -top-40 -left-40 w-[520px] h-[520px] rounded-full bg-[#59B347]/15 blur-[120px]" />
+      <div className="pointer-events-none absolute -bottom-40 -right-40 w-[520px] h-[520px] rounded-full bg-[#F0E113]/12 blur-[120px]" />
 
       {/* Top right theme toggle */}
       <button
@@ -111,14 +111,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       {/* Left Brand Showcase */}
       <div className="hidden lg:flex lg:w-[48%] xl:w-[50%] flex-col justify-between p-12 xl:p-16 border-r border-hairline surface-sidebar relative">
         <div>
-          <div className="inline-flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-500 via-indigo-600 to-cyan-500 flex items-center justify-center text-white shadow-lg shadow-indigo-500/25">
-              <Zap className="w-5 h-5 fill-current" />
-            </div>
-            <div>
-              <div className="font-bold text-lg tracking-tight leading-none">DynoMoves</div>
-              <div className="text-xs text-ink-3 mt-0.5">Team Tracker & Real-Time Workspace</div>
-            </div>
+          <div className="inline-flex flex-col gap-1.5">
+            <img
+              src="/logo.png"
+              alt="DynoMoves"
+              className="h-9 w-auto object-contain object-left drop-shadow-xs"
+            />
+            <div className="text-xs text-ink-3 font-medium">Team Tracker & Real-Time Workspace</div>
           </div>
 
           <div className="mt-14 max-w-lg">
@@ -179,14 +178,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       <div className="flex-1 flex items-center justify-center p-6 sm:p-10 relative z-10">
         <div className="w-full max-w-[440px]">
           {/* Mobile logo */}
-          <div className="flex lg:hidden items-center gap-2.5 mb-8">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-500 flex items-center justify-center text-white">
-              <Zap className="w-5 h-5 fill-current" />
-            </div>
-            <div>
-              <div className="font-bold text-base leading-none">DynoMoves</div>
-              <div className="text-xs text-ink-3">Team Tracker</div>
-            </div>
+          <div className="flex lg:hidden flex-col gap-1 mb-8">
+            <img
+              src="/logo.png"
+              alt="DynoMoves"
+              className="h-8 w-auto object-contain object-left"
+            />
+            <div className="text-xs text-ink-3">Team Tracker & Workspace</div>
           </div>
 
           <div className="surface-card rounded-2xl p-7 shadow-xl shadow-black/5 dark:shadow-black/30">

@@ -85,15 +85,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Workspace Brand Header */}
       <div className="h-14 px-4 border-b border-hairline flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-500 via-indigo-600 to-cyan-500 flex items-center justify-center text-white shadow-sm shadow-indigo-500/20 shrink-0">
-            <Zap className="w-4 h-4 fill-current" />
-          </div>
+          <img
+            src="/icon.png"
+            alt="DynoMoves"
+            className="w-8 h-8 rounded-lg object-contain shrink-0"
+          />
           <div className="min-w-0">
-            <div className="font-bold text-sm leading-tight truncate">DynoMoves</div>
-            <div className="flex items-center gap-1.5 text-[10px] text-ink-3">
+            <img
+              src="/logo.png"
+              alt="DynoMoves"
+              className="h-4 w-auto object-contain object-left"
+            />
+            <div className="flex items-center gap-1.5 text-[10px] text-ink-3 mt-0.5">
               <span
                 className={`w-1.5 h-1.5 rounded-full ${
-                  connected ? 'bg-emerald-500' : 'bg-amber-400'
+                  connected ? 'bg-[#8DC440]' : 'bg-amber-400'
                 }`}
               />
               <span>{connected ? 'Live Sync' : 'Reconnecting...'}</span>
