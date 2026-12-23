@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   Briefcase,
   CheckCircle2,
   Clock,
   Eye,
   EyeOff,
+  KeyRound,
   Lock,
   MessageSquare,
   Moon,
@@ -18,7 +20,7 @@ import { apiRequest, setStoredToken } from '../lib/api';
 import type { User } from '../types';
 
 interface AuthScreenProps {
-  onAuthenticated: (user: User, token: string) => void;
+  onAuthenticated: (user: User, token: string, initialRecoveryCodes?: string[] | null) => void;
   isDark: boolean;
   onToggleTheme: () => void;
 }
@@ -29,14 +31,20 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   onToggleTheme,
 }) => {
   const [initialized, setInitialized] = useState<boolean>(true);
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot'>('login');
+  const [forgotTab, setForgotTab] = useState<'request' | 'code'>('request');
+
   const [name, setName] = useState('');
   const [title, setTitle] = useState('');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
+  const [recoveryCode, setRecoveryCode] = useState('');
+  const [newPassword, setNewPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [infoMsg, setInfoMsg] = useState('');
 
   useEffect(() => {
     apiRequest<{ initialized: boolean }>('/api/auth/status')
@@ -52,20 +60,46 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError('');
+    setInfoMsg('');
     setLoading(true);
     try {
+      if (mode === 'forgot') {
+        if (forgotTab === 'request') {
+          const res = await apiRequest<{ message: string }>('/api/auth/forgot-password', {
+            method: 'POST',
+            body: JSON.stringify({ phone }),
+          });
+          setInfoMsg(res.message);
+        } else {
+          const data = await apiRequest<{ token: string; user: User }>(
+            '/api/auth/recover-with-code',
+            {
+              method: 'POST',
+              body: JSON.stringify({ phone, recoveryCode, newPassword }),
+            }
+          );
+          setStoredToken(data.token);
+          onAuthenticated(data.user, data.token, null);
+        }
+        return;
+      }
+
       const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register';
       const body =
         mode === 'login'
           ? { phone, password }
           : { name, phone, password, title: title.trim() || undefined };
 
-      const data = await apiRequest<{ token: string; user: User }>(endpoint, {
+      const data = await apiRequest<{
+        token: string;
+        user: User;
+        initialRecoveryCodes?: string[] | null;
+      }>(endpoint, {
         method: 'POST',
         body: JSON.stringify(body),
       });
       setStoredToken(data.token);
-      onAuthenticated(data.user, data.token);
+      onAuthenticated(data.user, data.token, data.initialRecoveryCodes || null);
     } catch (err: any) {
       setError(err.message || 'Authentication failed');
     } finally {
@@ -166,42 +200,59 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </div>
 
           <div className="surface-card rounded-2xl p-7 shadow-xl shadow-black/5 dark:shadow-black/30">
-            {/* Mode Switcher */}
-            <div className="grid grid-cols-2 p-1 rounded-xl surface-subtle mb-6">
+            {mode !== 'forgot' ? (
+              <div className="grid grid-cols-2 p-1 rounded-xl surface-subtle mb-6">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('login');
+                    setError('');
+                    setInfoMsg('');
+                  }}
+                  className={`py-2 text-sm font-medium rounded-lg transition-all cursor-pointer ${
+                    mode === 'login'
+                      ? 'surface-card shadow-xs text-ink'
+                      : 'text-ink-2 hover:text-ink'
+                  }`}
+                >
+                  Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('register');
+                    setError('');
+                    setInfoMsg('');
+                  }}
+                  className={`py-2 text-sm font-medium rounded-lg transition-all cursor-pointer ${
+                    mode === 'register'
+                      ? 'surface-card shadow-xs text-ink'
+                      : 'text-ink-2 hover:text-ink'
+                  }`}
+                >
+                  {initialized ? 'Create Account' : 'Admin Setup'}
+                </button>
+              </div>
+            ) : (
               <button
                 type="button"
                 onClick={() => {
                   setMode('login');
                   setError('');
+                  setInfoMsg('');
                 }}
-                className={`py-2 text-sm font-medium rounded-lg transition-all cursor-pointer ${
-                  mode === 'login'
-                    ? 'surface-card shadow-xs text-ink'
-                    : 'text-ink-2 hover:text-ink'
-                }`}
+                className="mb-5 inline-flex items-center gap-1.5 text-xs font-medium text-ink-2 hover:text-ink cursor-pointer"
               >
-                Sign In
+                <ArrowLeft className="w-3.5 h-3.5" /> Back to Sign In
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('register');
-                  setError('');
-                }}
-                className={`py-2 text-sm font-medium rounded-lg transition-all cursor-pointer ${
-                  mode === 'register'
-                    ? 'surface-card shadow-xs text-ink'
-                    : 'text-ink-2 hover:text-ink'
-                }`}
-              >
-                {initialized ? 'Create Account' : 'Admin Setup'}
-              </button>
-            </div>
+            )}
 
             <div className="mb-5">
               <h2 className="text-xl font-bold tracking-tight">
                 {mode === 'login'
                   ? 'Sign in to DynoMoves'
+                  : mode === 'forgot'
+                  ? 'Reset your password'
                   : initialized
                   ? 'Create your account'
                   : 'Set up Workspace Admin'}
@@ -209,15 +260,58 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               <p className="text-xs text-ink-2 mt-1">
                 {mode === 'login'
                   ? 'Enter your registered phone number and password.'
+                  : mode === 'forgot'
+                  ? 'Notify your Workspace Admin for a temporary password, or use an emergency recovery code.'
                   : initialized
                   ? 'Register with your phone number to join the DynoMoves workspace.'
                   : 'Create the first administrator account for your DynoMoves workspace.'}
               </p>
             </div>
 
+            {mode === 'forgot' && (
+              <div className="grid grid-cols-2 p-1 rounded-xl surface-subtle mb-4">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForgotTab('request');
+                    setError('');
+                    setInfoMsg('');
+                  }}
+                  className={`py-1.5 text-xs font-medium rounded-lg transition-all cursor-pointer ${
+                    forgotTab === 'request'
+                      ? 'surface-card shadow-xs text-ink'
+                      : 'text-ink-2 hover:text-ink'
+                  }`}
+                >
+                  Ask Admin to Reset
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForgotTab('code');
+                    setError('');
+                    setInfoMsg('');
+                  }}
+                  className={`py-1.5 text-xs font-medium rounded-lg transition-all cursor-pointer ${
+                    forgotTab === 'code'
+                      ? 'surface-card shadow-xs text-ink'
+                      : 'text-ink-2 hover:text-ink'
+                  }`}
+                >
+                  Use Recovery Code
+                </button>
+              </div>
+            )}
+
             {error && (
               <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-500 dark:text-rose-400 text-xs font-medium">
                 {error}
+              </div>
+            )}
+
+            {infoMsg && (
+              <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-indigo-500/10 border border-indigo-500/30 text-indigo-600 dark:text-indigo-300 text-xs font-medium leading-relaxed">
+                {infoMsg}
               </div>
             )}
 
@@ -279,32 +373,95 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-ink-2 mb-1.5">Password</label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-ink-3 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    minLength={mode === 'register' ? 8 : 1}
-                    autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder={
-                      mode === 'register' ? 'Minimum 8 characters' : 'Enter your password'
-                    }
-                    className="w-full pl-9 pr-10 py-2.5 rounded-xl surface-subtle border border-hairline text-sm outline-none focus:border-indigo-500 transition-colors"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((v) => !v)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-ink-3 hover:text-ink cursor-pointer"
-                    tabIndex={-1}
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
+              {mode !== 'forgot' && (
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-xs font-medium text-ink-2">Password</label>
+                    {mode === 'login' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMode('forgot');
+                          setError('');
+                          setInfoMsg('');
+                        }}
+                        className="text-xs font-medium text-indigo-500 dark:text-indigo-400 hover:underline cursor-pointer"
+                      >
+                        Forgot password?
+                      </button>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-ink-3 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={mode === 'register' ? 8 : 1}
+                      autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder={
+                        mode === 'register' ? 'Minimum 8 characters' : 'Enter your password'
+                      }
+                      className="w-full pl-9 pr-10 py-2.5 rounded-xl surface-subtle border border-hairline text-sm outline-none focus:border-indigo-500 transition-colors"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-ink-3 hover:text-ink cursor-pointer"
+                      tabIndex={-1}
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
+
+              {mode === 'forgot' && forgotTab === 'code' && (
+                <>
+                  <div>
+                    <label className="block text-xs font-medium text-ink-2 mb-1.5">
+                      Emergency Recovery Code
+                    </label>
+                    <div className="relative">
+                      <KeyRound className="w-4 h-4 text-ink-3 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        required
+                        value={recoveryCode}
+                        onChange={(e) => setRecoveryCode(e.target.value)}
+                        placeholder="DYN-XXXX-XXXX"
+                        className="w-full pl-9 pr-3 py-2.5 rounded-xl surface-subtle border border-hairline text-sm font-mono-num uppercase outline-none focus:border-indigo-500 transition-colors"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-ink-2 mb-1.5">
+                      New Password
+                    </label>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 text-ink-3 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        minLength={8}
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        placeholder="Minimum 8 characters"
+                        className="w-full pl-9 pr-10 py-2.5 rounded-xl surface-subtle border border-hairline text-sm outline-none focus:border-indigo-500 transition-colors"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-ink-3 hover:text-ink cursor-pointer"
+                        tabIndex={-1}
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
 
               <button
                 type="submit"
@@ -315,6 +472,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   ? 'Please wait...'
                   : mode === 'login'
                   ? 'Sign In'
+                  : mode === 'forgot'
+                  ? forgotTab === 'request'
+                    ? 'Notify Workspace Admin'
+                    : 'Reset Password & Sign In'
                   : initialized
                   ? 'Create Account'
                   : 'Create Admin Account'}

@@ -7,6 +7,7 @@ import type {
   AttendanceSession,
   Channel,
   Message,
+  PasswordResetRequest,
   Standup,
   Task,
   TimeEntry,
@@ -23,6 +24,7 @@ import { TimeTrackerView } from './components/TimeTrackerView';
 import { TeamDirectoryView } from './components/TeamDirectoryView';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { CreateChannelModal, NewDmModal, StatusModal } from './components/WorkspaceModals';
+import { ForcePasswordChangeModal, RecoveryCodesModal } from './components/SecurityModals';
 
 export function App() {
   const [isDark, setIsDark] = useState<boolean>(() => {
@@ -52,6 +54,8 @@ export function App() {
   const [attendance, setAttendance] = useState<AttendanceSession[]>([]);
   const [standups, setStandups] = useState<Standup[]>([]);
   const [timeEntries, setTimeEntries] = useState<TimeEntry[]>([]);
+  const [resetRequests, setResetRequests] = useState<PasswordResetRequest[]>([]);
+  const [recoveryCodesToShow, setRecoveryCodesToShow] = useState<string[] | null>(null);
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
@@ -134,6 +138,17 @@ export function App() {
     setUsers(res.users || []);
   }, []);
 
+  const refreshResetRequests = useCallback(async () => {
+    try {
+      const res = await apiRequest<{ requests: PasswordResetRequest[] }>(
+        '/api/admin/reset-requests'
+      );
+      setResetRequests(res.requests || []);
+    } catch {
+      setResetRequests([]);
+    }
+  }, []);
+
   // Load workspace data once authenticated
   useEffect(() => {
     if (!currentUser) return;
@@ -144,15 +159,18 @@ export function App() {
       refreshAttendance(),
       refreshStandups(),
       refreshTimeEntries(),
+      currentUser.role === 'Admin' ? refreshResetRequests() : Promise.resolve(),
     ]).catch((err) => console.error('Initial load error:', err));
   }, [
     currentUser?.id,
+    currentUser?.role,
     refreshUsers,
     refreshChannels,
     refreshTasks,
     refreshAttendance,
     refreshStandups,
     refreshTimeEntries,
+    refreshResetRequests,
   ]);
 
   // Load channel messages whenever active channel changes
@@ -295,12 +313,26 @@ export function App() {
       refreshTimeEntries().catch(() => {});
       refreshTasks().catch(() => {});
     });
+    socket.on('reset-requests:updated', () => {
+      if (currentUser.role === 'Admin') {
+        refreshResetRequests().catch(() => {});
+      }
+    });
 
     return () => {
       socket.disconnect();
       socketRef.current = null;
     };
-  }, [currentUser?.id, token, refreshChannels, refreshAttendance, refreshTimeEntries, refreshTasks]);
+  }, [
+    currentUser?.id,
+    currentUser?.role,
+    token,
+    refreshChannels,
+    refreshAttendance,
+    refreshTimeEntries,
+    refreshTasks,
+    refreshResetRequests,
+  ]);
 
   const activeChannel = useMemo(() => {
     if (section.type !== 'channel') return null;
@@ -430,9 +462,12 @@ export function App() {
   if (!currentUser) {
     return (
       <AuthScreen
-        onAuthenticated={(user, jwtToken) => {
+        onAuthenticated={(user, jwtToken, initialCodes) => {
           setToken(jwtToken);
           setCurrentUser(user);
+          if (initialCodes && initialCodes.length > 0) {
+            setRecoveryCodesToShow(initialCodes);
+          }
         }}
         isDark={isDark}
         onToggleTheme={() => setIsDark((d) => !d)}
@@ -466,6 +501,7 @@ export function App() {
         channels={channels}
         section={section}
         openTaskCount={openTaskCount}
+        pendingResetCount={currentUser.role === 'Admin' ? resetRequests.length : 0}
         isClockedIn={isClockedIn}
         runningTimer={myRunningTimer}
         connected={connected}
@@ -615,6 +651,7 @@ export function App() {
             users={users}
             tasks={tasks}
             timeEntries={timeEntries}
+            resetRequests={resetRequests}
             currentUser={currentUser}
             onStartDm={handleStartDm}
             onAddMember={async (payload) => {
@@ -632,6 +669,15 @@ export function App() {
               });
               await refreshUsers();
               showToast('Member role updated');
+            }}
+            onAdminResetPassword={async (userId) => {
+              const res = await apiRequest<{ temporaryPassword: string; user: User }>(
+                `/api/admin/users/${userId}/reset-password`,
+                { method: 'POST' }
+              );
+              await refreshResetRequests();
+              showToast(`Temporary password issued for ${res.user.name}`);
+              return res;
             }}
           />
         )}
@@ -674,7 +720,29 @@ export function App() {
           setCurrentUser(res.user);
           showToast('Status updated');
         }}
+        onGeneratedRecoveryCodes={(codes) => setRecoveryCodesToShow(codes)}
+        onPasswordChanged={(u) => {
+          setCurrentUser(u);
+          showToast('Password updated');
+        }}
       />
+
+      {currentUser.mustChangePassword && (
+        <ForcePasswordChangeModal
+          user={currentUser}
+          onUpdated={(u) => {
+            setCurrentUser(u);
+            showToast('New password saved');
+          }}
+        />
+      )}
+
+      {recoveryCodesToShow && (
+        <RecoveryCodesModal
+          codes={recoveryCodesToShow}
+          onClose={() => setRecoveryCodesToShow(null)}
+        />
+      )}
 
       {/* Toast Notification */}
       {toast && (

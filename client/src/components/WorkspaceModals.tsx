@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
-import { Hash, Lock, MessageSquarePlus, Sparkles, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Hash, KeyRound, Lock, MessageSquarePlus, ShieldCheck, Sparkles, X } from 'lucide-react';
 import type { PresenceStatus, User } from '../types';
+import { apiRequest } from '../lib/api';
 import { Avatar } from './Avatar';
 
 interface CreateChannelModalProps {
@@ -258,6 +259,8 @@ interface StatusModalProps {
     statusText: string;
     title: string;
   }) => Promise<void>;
+  onGeneratedRecoveryCodes: (codes: string[]) => void;
+  onPasswordChanged: (user: User) => void;
 }
 
 const STATUS_PRESETS = [
@@ -268,12 +271,37 @@ const STATUS_PRESETS = [
   { emoji: '☕', text: 'On a break' },
 ];
 
-export const StatusModal: React.FC<StatusModalProps> = ({ open, user, onClose, onSave }) => {
+export const StatusModal: React.FC<StatusModalProps> = ({
+  open,
+  user,
+  onClose,
+  onSave,
+  onGeneratedRecoveryCodes,
+  onPasswordChanged,
+}) => {
+  const [tab, setTab] = useState<'profile' | 'security'>('profile');
   const [presence, setPresence] = useState<PresenceStatus>(user.presence);
   const [statusEmoji, setStatusEmoji] = useState(user.statusEmoji);
   const [statusText, setStatusText] = useState(user.statusText);
   const [title, setTitle] = useState(user.title);
   const [saving, setSaving] = useState(false);
+
+  // Security tab state
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [secError, setSecError] = useState('');
+  const [secSuccess, setSecSuccess] = useState('');
+  const [secBusy, setSecBusy] = useState(false);
+  const [codesInfo, setCodesInfo] = useState<{ total: number; remaining: number } | null>(null);
+
+  useEffect(() => {
+    if (open && tab === 'security') {
+      apiRequest<{ total: number; remaining: number }>('/api/users/me/recovery-codes')
+        .then(setCodesInfo)
+        .catch(() => {});
+    }
+  }, [open, tab]);
 
   if (!open) return null;
 
@@ -288,6 +316,52 @@ export const StatusModal: React.FC<StatusModalProps> = ({ open, user, onClose, o
     }
   }
 
+  async function handleChangePassword(e: React.FormEvent) {
+    e.preventDefault();
+    setSecError('');
+    setSecSuccess('');
+    if (newPassword.length < 8) {
+      setSecError('New password must be at least 8 characters.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setSecError('New passwords do not match.');
+      return;
+    }
+    setSecBusy(true);
+    try {
+      const res = await apiRequest<{ user: User }>('/api/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      onPasswordChanged(res.user);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setSecSuccess('Password updated successfully.');
+    } catch (err: any) {
+      setSecError(err.message || 'Could not update password');
+    } finally {
+      setSecBusy(false);
+    }
+  }
+
+  async function handleGenerateCodes() {
+    setSecBusy(true);
+    setSecError('');
+    try {
+      const res = await apiRequest<{ codes: string[] }>('/api/users/me/recovery-codes/regenerate', {
+        method: 'POST',
+      });
+      onClose();
+      onGeneratedRecoveryCodes(res.codes);
+    } catch (err: any) {
+      setSecError(err.message || 'Could not generate recovery codes');
+    } finally {
+      setSecBusy(false);
+    }
+  }
+
   return (
     <div
       className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
@@ -299,92 +373,198 @@ export const StatusModal: React.FC<StatusModalProps> = ({ open, user, onClose, o
       >
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-indigo-500" />
-            <h2 className="font-bold text-base">Update Your Status</h2>
+            {tab === 'profile' ? (
+              <Sparkles className="w-4 h-4 text-indigo-500" />
+            ) : (
+              <ShieldCheck className="w-4 h-4 text-indigo-500" />
+            )}
+            <h2 className="font-bold text-base">
+              {tab === 'profile' ? 'Profile & Status' : 'Password & Recovery'}
+            </h2>
           </div>
           <button onClick={onClose} className="p-1.5 rounded-lg hover-surface text-ink-2 cursor-pointer">
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="block text-xs font-medium text-ink-2 mb-1.5">Availability</label>
-            <div className="grid grid-cols-3 gap-2">
-              {(['online', 'busy', 'away'] as PresenceStatus[]).map((p) => (
+        {/* Tab switcher */}
+        <div className="grid grid-cols-2 p-1 rounded-xl surface-subtle mb-4">
+          <button
+            type="button"
+            onClick={() => setTab('profile')}
+            className={`py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${
+              tab === 'profile' ? 'surface-card shadow-xs text-ink' : 'text-ink-2'
+            }`}
+          >
+            Profile & Status
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('security')}
+            className={`py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${
+              tab === 'security' ? 'surface-card shadow-xs text-ink' : 'text-ink-2'
+            }`}
+          >
+            Password & Recovery
+          </button>
+        </div>
+
+        {tab === 'profile' ? (
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div>
+              <label className="block text-xs font-medium text-ink-2 mb-1.5">Availability</label>
+              <div className="grid grid-cols-3 gap-2">
+                {(['online', 'busy', 'away'] as PresenceStatus[]).map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => setPresence(p)}
+                    className={`py-2 rounded-xl border text-xs font-semibold capitalize cursor-pointer ${
+                      presence === p
+                        ? 'bg-indigo-500/15 border-indigo-500/40 text-indigo-500 dark:text-indigo-300'
+                        : 'surface-subtle border-hairline text-ink-2'
+                    }`}
+                  >
+                    {p}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex gap-2">
+              <input
+                value={statusEmoji}
+                onChange={(e) => setStatusEmoji(e.target.value)}
+                placeholder="🚀"
+                className="w-14 text-center py-2 rounded-xl surface-subtle border border-hairline text-sm outline-none"
+              />
+              <input
+                value={statusText}
+                onChange={(e) => setStatusText(e.target.value)}
+                placeholder="What’s your status?"
+                className="flex-1 px-3 py-2 rounded-xl surface-subtle border border-hairline text-sm outline-none focus:border-indigo-500"
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {STATUS_PRESETS.map((p) => (
                 <button
-                  key={p}
+                  key={p.text}
                   type="button"
-                  onClick={() => setPresence(p)}
-                  className={`py-2 rounded-xl border text-xs font-semibold capitalize cursor-pointer ${
-                    presence === p
-                      ? 'bg-indigo-500/15 border-indigo-500/40 text-indigo-500 dark:text-indigo-300'
-                      : 'surface-subtle border-hairline text-ink-2'
-                  }`}
+                  onClick={() => {
+                    setStatusEmoji(p.emoji);
+                    setStatusText(p.text);
+                  }}
+                  className="px-2.5 py-1 rounded-lg surface-subtle hover-surface text-[11px] text-ink-2 cursor-pointer"
                 >
-                  {p}
+                  {p.emoji} {p.text}
                 </button>
               ))}
             </div>
-          </div>
 
-          <div className="flex gap-2">
-            <input
-              value={statusEmoji}
-              onChange={(e) => setStatusEmoji(e.target.value)}
-              placeholder="🚀"
-              className="w-14 text-center py-2 rounded-xl surface-subtle border border-hairline text-sm outline-none"
-            />
-            <input
-              value={statusText}
-              onChange={(e) => setStatusText(e.target.value)}
-              placeholder="What’s your status?"
-              className="flex-1 px-3 py-2 rounded-xl surface-subtle border border-hairline text-sm outline-none focus:border-indigo-500"
-            />
-          </div>
+            <div>
+              <label className="block text-xs font-medium text-ink-2 mb-1">Role / Title</label>
+              <input
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl surface-subtle border border-hairline text-sm outline-none focus:border-indigo-500"
+              />
+            </div>
 
-          <div className="flex flex-wrap gap-1.5">
-            {STATUS_PRESETS.map((p) => (
+            <div className="flex justify-end gap-2 pt-2">
               <button
-                key={p.text}
                 type="button"
-                onClick={() => {
-                  setStatusEmoji(p.emoji);
-                  setStatusText(p.text);
-                }}
-                className="px-2.5 py-1 rounded-lg surface-subtle hover-surface text-[11px] text-ink-2 cursor-pointer"
+                onClick={onClose}
+                className="px-3.5 py-2 rounded-xl surface-subtle text-xs font-medium text-ink-2 cursor-pointer"
               >
-                {p.emoji} {p.text}
+                Cancel
               </button>
-            ))}
-          </div>
+              <button
+                type="submit"
+                disabled={saving}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer"
+              >
+                {saving ? 'Saving...' : 'Save Status'}
+              </button>
+            </div>
+          </form>
+        ) : (
+          <div className="space-y-5">
+            {secError && (
+              <div className="px-3 py-2 rounded-xl bg-rose-500/12 text-rose-500 text-xs font-medium">
+                {secError}
+              </div>
+            )}
+            {secSuccess && (
+              <div className="px-3 py-2 rounded-xl bg-indigo-500/12 text-indigo-500 text-xs font-medium">
+                {secSuccess}
+              </div>
+            )}
 
-          <div>
-            <label className="block text-xs font-medium text-ink-2 mb-1">Role / Title</label>
-            <input
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl surface-subtle border border-hairline text-sm outline-none focus:border-indigo-500"
-            />
-          </div>
+            <form onSubmit={handleChangePassword} className="space-y-3">
+              <div className="text-xs font-semibold text-ink">Change Password</div>
+              <input
+                type="password"
+                required
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="Current password"
+                className="w-full px-3 py-2 rounded-xl surface-subtle border border-hairline text-xs outline-none focus:border-indigo-500"
+              />
+              <input
+                type="password"
+                required
+                minLength={8}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="New password (min 8 chars)"
+                className="w-full px-3 py-2 rounded-xl surface-subtle border border-hairline text-xs outline-none focus:border-indigo-500"
+              />
+              <input
+                type="password"
+                required
+                minLength={8}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Confirm new password"
+                className="w-full px-3 py-2 rounded-xl surface-subtle border border-hairline text-xs outline-none focus:border-indigo-500"
+              />
+              <button
+                type="submit"
+                disabled={secBusy}
+                className="w-full py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer"
+              >
+                Update Password
+              </button>
+            </form>
 
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-3.5 py-2 rounded-xl surface-subtle text-xs font-medium text-ink-2 cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer"
-            >
-              {saving ? 'Saving...' : 'Save Status'}
-            </button>
+            <div className="pt-4 border-t border-hairline space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-xs font-semibold">
+                  <KeyRound className="w-3.5 h-3.5 text-indigo-500" />
+                  Emergency Recovery Codes
+                </div>
+                {codesInfo && (
+                  <span className="font-mono-num text-[11px] text-ink-3">
+                    {codesInfo.remaining}/{codesInfo.total} unused
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-ink-3 leading-relaxed">
+                Generate one-time recovery codes so you can reset your password even if you are locked out.
+                Generating new codes invalidates any previous ones.
+              </p>
+              <button
+                type="button"
+                disabled={secBusy}
+                onClick={handleGenerateCodes}
+                className="w-full py-2 rounded-xl surface-subtle hover-surface border border-hairline text-xs font-semibold cursor-pointer"
+              >
+                Generate 6 New Recovery Codes
+              </button>
+            </div>
           </div>
-        </form>
+        )}
       </div>
     </div>
   );

@@ -11,7 +11,16 @@ export interface User {
   presence: PresenceStatus;
   statusEmoji: string;
   statusText: string;
+  mustChangePassword?: boolean;
   createdAt?: string;
+}
+
+export interface PasswordResetRequest {
+  id: string;
+  userId: string;
+  user: User | null;
+  status: string;
+  createdAt: string;
 }
 
 export interface Channel {

@@ -1,7 +1,11 @@
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
+  Check,
   Clock,
+  Copy,
   KanbanSquare,
+  KeyRound,
   MessageSquare,
   Phone,
   Plus,
@@ -9,14 +13,15 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
-import type { Task, TimeEntry, User } from '../types';
+import type { PasswordResetRequest, Task, TimeEntry, User } from '../types';
 import { Avatar } from './Avatar';
-import { formatDurationHuman } from '../lib/format';
+import { formatDurationHuman, formatTimeShort } from '../lib/format';
 
 interface TeamDirectoryViewProps {
   users: User[];
   tasks: Task[];
   timeEntries: TimeEntry[];
+  resetRequests: PasswordResetRequest[];
   currentUser: User;
   onStartDm: (userId: string) => void;
   onAddMember: (payload: {
@@ -27,16 +32,19 @@ interface TeamDirectoryViewProps {
     role: 'Admin' | 'Lead' | 'Member';
   }) => Promise<void>;
   onUpdateRole: (userId: string, role: 'Admin' | 'Lead' | 'Member') => Promise<void>;
+  onAdminResetPassword: (userId: string) => Promise<{ temporaryPassword: string; user: User }>;
 }
 
 export const TeamDirectoryView: React.FC<TeamDirectoryViewProps> = ({
   users,
   tasks,
   timeEntries,
+  resetRequests,
   currentUser,
   onStartDm,
   onAddMember,
   onUpdateRole,
+  onAdminResetPassword,
 }) => {
   const [addOpen, setAddOpen] = useState(false);
   const [name, setName] = useState('');
@@ -46,6 +54,13 @@ export const TeamDirectoryView: React.FC<TeamDirectoryViewProps> = ({
   const [role, setRole] = useState<'Admin' | 'Lead' | 'Member'>('Member');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+
+  const [issuedReset, setIssuedReset] = useState<{
+    user: User;
+    temporaryPassword: string;
+  } | null>(null);
+  const [copiedTemp, setCopiedTemp] = useState(false);
+  const [resettingId, setResettingId] = useState<string | null>(null);
 
   const onlineCount = users.filter((u) => u.presence === 'online').length;
   const isAdmin = currentUser.role === 'Admin';
@@ -75,6 +90,17 @@ export const TeamDirectoryView: React.FC<TeamDirectoryViewProps> = ({
     }
   }
 
+  async function handleResetClick(userId: string) {
+    setResettingId(userId);
+    try {
+      const res = await onAdminResetPassword(userId);
+      setIssuedReset(res);
+      setCopiedTemp(false);
+    } finally {
+      setResettingId(null);
+    }
+  }
+
   return (
     <div className="flex-1 flex flex-col h-full min-w-0 surface-canvas overflow-y-auto">
       <header className="px-6 py-4 border-b border-hairline flex items-center justify-between gap-3 shrink-0">
@@ -95,94 +121,148 @@ export const TeamDirectoryView: React.FC<TeamDirectoryViewProps> = ({
         )}
       </header>
 
-      <div className="p-6 max-w-6xl w-full mx-auto grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-        {users.map((u) => {
-          const openTasks = tasks.filter(
-            (t) => t.assigneeId === u.id && t.status !== 'done'
-          ).length;
-          const totalSecs = timeEntries
-            .filter((e) => e.userId === u.id)
-            .reduce((acc, e) => acc + e.durationSeconds, 0);
-
-          return (
-            <div key={u.id} className="rounded-2xl surface-card p-5 flex flex-col justify-between">
-              <div>
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <Avatar user={u} size="lg" showPresence />
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <h3 className="font-semibold text-sm truncate">{u.name}</h3>
-                        {u.id === currentUser.id && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/12 text-indigo-500 font-semibold">
-                            You
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-ink-2 truncate">{u.title}</p>
-                    </div>
-                  </div>
-
-                  {isAdmin && u.id !== currentUser.id ? (
-                    <select
-                      value={u.role}
-                      onChange={(e) =>
-                        onUpdateRole(u.id, e.target.value as 'Admin' | 'Lead' | 'Member')
-                      }
-                      className="text-[11px] font-semibold px-2 py-1 rounded-lg surface-subtle border border-hairline text-ink-2 outline-none cursor-pointer"
-                    >
-                      <option value="Member">Member</option>
-                      <option value="Lead">Lead</option>
-                      <option value="Admin">Admin</option>
-                    </select>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full surface-subtle text-ink-2">
-                      <Shield className="w-2.5 h-2.5" /> {u.role}
-                    </span>
-                  )}
-                </div>
-
-                {(u.statusEmoji || u.statusText) && (
-                  <div className="mt-3.5 px-3 py-2 rounded-xl surface-subtle text-xs text-ink-2 flex items-center gap-2">
-                    <span>{u.statusEmoji || '💬'}</span>
-                    <span className="truncate">{u.statusText}</span>
-                  </div>
-                )}
-
-                <div className="mt-4 grid grid-cols-2 gap-2.5 text-xs">
-                  <div className="p-2.5 rounded-xl surface-subtle">
-                    <div className="text-[10px] text-ink-3 flex items-center gap-1">
-                      <KanbanSquare className="w-3 h-3" /> Open Tasks
-                    </div>
-                    <div className="font-mono-num font-bold text-sm mt-0.5">{openTasks}</div>
-                  </div>
-                  <div className="p-2.5 rounded-xl surface-subtle">
-                    <div className="text-[10px] text-ink-3 flex items-center gap-1">
-                      <Clock className="w-3 h-3" /> Logged Time
-                    </div>
-                    <div className="font-mono-num font-bold text-sm mt-0.5">
-                      {formatDurationHuman(totalSecs)}
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-4 pt-3.5 border-t border-hairline flex items-center justify-between gap-2">
-                <span className="text-[11px] text-ink-3 font-mono-num flex items-center gap-1.5 truncate">
-                  <Phone className="w-3 h-3 shrink-0" /> {u.phone}
-                </span>
-                {u.id !== currentUser.id && (
-                  <button
-                    onClick={() => onStartDm(u.id)}
-                    className="px-3 py-1.5 rounded-xl bg-indigo-600/12 hover:bg-indigo-600 text-indigo-500 dark:text-indigo-400 hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
-                  >
-                    <MessageSquare className="w-3.5 h-3.5" /> Message
-                  </button>
-                )}
-              </div>
+      <div className="p-6 max-w-6xl w-full mx-auto space-y-5">
+        {/* Pending Password Reset Requests Banner (Admin only) */}
+        {isAdmin && resetRequests.length > 0 && (
+          <div className="rounded-2xl bg-amber-500/10 border border-amber-500/30 p-4 space-y-3">
+            <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400 text-xs font-bold uppercase tracking-wider">
+              <AlertTriangle className="w-4 h-4" />
+              Pending Password Reset Requests ({resetRequests.length})
             </div>
-          );
-        })}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {resetRequests.map((req) => (
+                <div
+                  key={req.id}
+                  className="p-3 rounded-xl surface-card flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Avatar user={req.user} size="sm" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold truncate">
+                        {req.user?.name || 'Team Member'}
+                      </div>
+                      <div className="text-[11px] text-ink-3 font-mono-num">
+                        {req.user?.phone} · requested {formatTimeShort(req.createdAt)}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    disabled={resettingId === req.userId}
+                    onClick={() => handleResetClick(req.userId)}
+                    className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    {resettingId === req.userId ? 'Issuing...' : 'Issue Temp Password'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Members Grid */}
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {users.map((u) => {
+            const openTasks = tasks.filter(
+              (t) => t.assigneeId === u.id && t.status !== 'done'
+            ).length;
+            const totalSecs = timeEntries
+              .filter((e) => e.userId === u.id)
+              .reduce((acc, e) => acc + e.durationSeconds, 0);
+
+            return (
+              <div key={u.id} className="rounded-2xl surface-card p-5 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <Avatar user={u} size="lg" showPresence />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <h3 className="font-semibold text-sm truncate">{u.name}</h3>
+                          {u.id === currentUser.id && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/12 text-indigo-500 font-semibold">
+                              You
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-ink-2 truncate">{u.title}</p>
+                      </div>
+                    </div>
+
+                    {isAdmin && u.id !== currentUser.id ? (
+                      <select
+                        value={u.role}
+                        onChange={(e) =>
+                          onUpdateRole(u.id, e.target.value as 'Admin' | 'Lead' | 'Member')
+                        }
+                        className="text-[11px] font-semibold px-2 py-1 rounded-lg surface-subtle border border-hairline text-ink-2 outline-none cursor-pointer"
+                      >
+                        <option value="Member">Member</option>
+                        <option value="Lead">Lead</option>
+                        <option value="Admin">Admin</option>
+                      </select>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full surface-subtle text-ink-2">
+                        <Shield className="w-2.5 h-2.5" /> {u.role}
+                      </span>
+                    )}
+                  </div>
+
+                  {(u.statusEmoji || u.statusText) && (
+                    <div className="mt-3.5 px-3 py-2 rounded-xl surface-subtle text-xs text-ink-2 flex items-center gap-2">
+                      <span>{u.statusEmoji || '💬'}</span>
+                      <span className="truncate">{u.statusText}</span>
+                    </div>
+                  )}
+
+                  <div className="mt-4 grid grid-cols-2 gap-2.5 text-xs">
+                    <div className="p-2.5 rounded-xl surface-subtle">
+                      <div className="text-[10px] text-ink-3 flex items-center gap-1">
+                        <KanbanSquare className="w-3 h-3" /> Open Tasks
+                      </div>
+                      <div className="font-mono-num font-bold text-sm mt-0.5">{openTasks}</div>
+                    </div>
+                    <div className="p-2.5 rounded-xl surface-subtle">
+                      <div className="text-[10px] text-ink-3 flex items-center gap-1">
+                        <Clock className="w-3 h-3" /> Logged Time
+                      </div>
+                      <div className="font-mono-num font-bold text-sm mt-0.5">
+                        {formatDurationHuman(totalSecs)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-4 pt-3.5 border-t border-hairline flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-ink-3 font-mono-num flex items-center gap-1.5 truncate">
+                    <Phone className="w-3 h-3 shrink-0" /> {u.phone}
+                  </span>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {isAdmin && u.id !== currentUser.id && (
+                      <button
+                        disabled={resettingId === u.id}
+                        onClick={() => handleResetClick(u.id)}
+                        className="p-1.5 rounded-xl surface-subtle hover:bg-amber-500/15 hover:text-amber-500 text-ink-2 transition-colors cursor-pointer"
+                        title="Issue temporary reset password"
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    {u.id !== currentUser.id && (
+                      <button
+                        onClick={() => onStartDm(u.id)}
+                        className="px-3 py-1.5 rounded-xl bg-indigo-600/12 hover:bg-indigo-600 text-indigo-500 dark:text-indigo-400 hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" /> Message
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
       </div>
 
       {/* Admin Add Member Modal */}
@@ -294,6 +374,65 @@ export const TeamDirectoryView: React.FC<TeamDirectoryViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Temporary Password Issued Modal */}
+      {issuedReset && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setIssuedReset(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl surface-card shadow-2xl p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-3">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-amber-500" />
+                <h2 className="font-bold text-base">Temporary Password Issued</h2>
+              </div>
+              <button
+                onClick={() => setIssuedReset(null)}
+                className="p-1.5 rounded-lg hover-surface text-ink-2 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-ink-2 leading-relaxed mb-4">
+              Share this one-time temporary password with{' '}
+              <strong className="text-ink">{issuedReset.user.name}</strong> ({issuedReset.user.phone}).
+              They will be forced to set a new private password immediately upon signing in.
+            </p>
+
+            <div className="p-3.5 rounded-xl surface-subtle border border-hairline flex items-center justify-between gap-2">
+              <span className="font-mono-num text-base font-bold tracking-wider select-all">
+                {issuedReset.temporaryPassword}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard.writeText(issuedReset.temporaryPassword).then(() => {
+                    setCopiedTemp(true);
+                    window.setTimeout(() => setCopiedTemp(false), 2000);
+                  });
+                }}
+                className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {copiedTemp ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedTemp ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setIssuedReset(null)}
+              className="mt-4 w-full py-2 rounded-xl surface-subtle hover-surface text-xs font-semibold cursor-pointer"
+            >
+              Done
+            </button>
           </div>
         </div>
       )}

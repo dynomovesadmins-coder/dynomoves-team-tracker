@@ -1,4 +1,5 @@
 import http from 'node:http';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -298,6 +299,12 @@ app.post('/api/auth/register', authRateLimit, (req, res) => {
   const token = signToken(id);
   io.emit('user:joined', user);
 
+  // Generate initial emergency recovery codes for the first Workspace Admin
+  let initialRecoveryCodes = null;
+  if (assignedRole === 'Admin') {
+    initialRecoveryCodes = generateRecoveryCodesForUser(id);
+  }
+
   postSystemChannelMessage({
     channelId: 'ch-general',
     userId: id,
@@ -305,7 +312,7 @@ app.post('/api/auth/register', authRateLimit, (req, res) => {
     kind: 'system',
   });
 
-  res.status(201).json({ token, user });
+  res.status(201).json({ token, user, initialRecoveryCodes });
 });
 
 app.post('/api/auth/login', authRateLimit, (req, res) => {
@@ -331,6 +338,217 @@ app.post('/api/auth/login', authRateLimit, (req, res) => {
 
 app.get('/api/auth/me', authMiddleware, (req, res) => {
   res.json({ user: req.user });
+});
+
+// ==================== PASSWORD RECOVERY & SECURITY ====================
+
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function randomGroup(len) {
+  const bytes = crypto.randomBytes(len);
+  let out = '';
+  for (let i = 0; i < len; i++) {
+    out += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length];
+  }
+  return out;
+}
+
+function generateRecoveryCodesForUser(userId, count = 6) {
+  db.prepare('DELETE FROM recovery_codes WHERE user_id = ?').run(userId);
+  const insert = db.prepare(`
+    INSERT INTO recovery_codes (id, user_id, code_hash, used_at, created_at)
+    VALUES (?, ?, ?, NULL, ?)
+  `);
+  const now = new Date().toISOString();
+  const plainCodes = [];
+  for (let i = 0; i < count; i++) {
+    const code = `DYN-${randomGroup(4)}-${randomGroup(4)}`;
+    plainCodes.push(code);
+    insert.run(uuid(), userId, bcrypt.hashSync(code, 10), now);
+  }
+  return plainCodes;
+}
+
+function broadcastResetRequestsToAdmins() {
+  const admins = db.prepare("SELECT id FROM users WHERE role = 'Admin'").all();
+  for (const a of admins) {
+    io.to(`user:${a.id}`).emit('reset-requests:updated', {});
+  }
+}
+
+app.post('/api/auth/forgot-password', authRateLimit, (req, res) => {
+  const normalizedPhone = normalizePhone(req.body?.phone);
+  if (!isValidPhone(normalizedPhone)) {
+    return res.status(400).json({ error: 'Please enter a valid phone number.' });
+  }
+
+  const user = db.prepare('SELECT id FROM users WHERE phone = ?').get(normalizedPhone);
+  if (user) {
+    const existing = db
+      .prepare("SELECT id FROM password_reset_requests WHERE user_id = ? AND status = 'pending'")
+      .get(user.id);
+    const now = new Date().toISOString();
+    if (existing) {
+      db.prepare('UPDATE password_reset_requests SET created_at = ? WHERE id = ?').run(
+        now,
+        existing.id
+      );
+    } else {
+      db.prepare(`
+        INSERT INTO password_reset_requests (id, user_id, status, created_at)
+        VALUES (?, ?, 'pending', ?)
+      `).run(uuid(), user.id, now);
+    }
+    broadcastResetRequestsToAdmins();
+  }
+
+  // Always return generic response to prevent phone enumeration
+  res.json({
+    ok: true,
+    message:
+      'If an account exists for that phone number, your Workspace Admin has been notified to issue a temporary reset password.',
+  });
+});
+
+app.post('/api/auth/recover-with-code', authRateLimit, (req, res) => {
+  const { phone, recoveryCode, newPassword } = req.body || {};
+  const normalizedPhone = normalizePhone(phone);
+  const normalizedCode = String(recoveryCode || '')
+    .trim()
+    .toUpperCase();
+
+  if (!isValidPhone(normalizedPhone) || !normalizedCode) {
+    return res.status(400).json({ error: 'Phone number and recovery code are required.' });
+  }
+  if (!newPassword || String(newPassword).length < 8) {
+    return res.status(400).json({ error: 'New password must be at least 8 characters long.' });
+  }
+
+  const userRow = db.prepare('SELECT * FROM users WHERE phone = ?').get(normalizedPhone);
+  if (!userRow) {
+    return res.status(401).json({ error: 'Invalid phone number or recovery code.' });
+  }
+
+  const unusedCodes = db
+    .prepare('SELECT * FROM recovery_codes WHERE user_id = ? AND used_at IS NULL')
+    .all(userRow.id);
+
+  let matched = null;
+  for (const rc of unusedCodes) {
+    if (bcrypt.compareSync(normalizedCode, rc.code_hash)) {
+      matched = rc;
+      break;
+    }
+  }
+
+  if (!matched) {
+    return res.status(401).json({ error: 'Invalid or already used recovery code.' });
+  }
+
+  const now = new Date().toISOString();
+  const newHash = bcrypt.hashSync(String(newPassword), 12);
+
+  db.prepare('UPDATE recovery_codes SET used_at = ? WHERE id = ?').run(now, matched.id);
+  db.prepare(
+    "UPDATE users SET password_hash = ?, must_change_password = 0, presence = 'online' WHERE id = ?"
+  ).run(newHash, userRow.id);
+  db.prepare(
+    "UPDATE password_reset_requests SET status = 'resolved', resolved_at = ?, resolved_by = ? WHERE user_id = ? AND status = 'pending'"
+  ).run(now, userRow.id, userRow.id);
+
+  broadcastResetRequestsToAdmins();
+  const user = sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(userRow.id));
+  const token = signToken(userRow.id);
+  io.emit('user:updated', user);
+
+  res.json({ token, user });
+});
+
+app.post('/api/auth/change-password', authMiddleware, (req, res) => {
+  const { currentPassword, newPassword } = req.body || {};
+  if (!newPassword || String(newPassword).length < 8) {
+    return res.status(400).json({ error: 'New password must be at least 8 characters long.' });
+  }
+
+  const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  if (!userRow.must_change_password) {
+    if (!currentPassword || !bcrypt.compareSync(String(currentPassword), userRow.password_hash)) {
+      return res.status(401).json({ error: 'Current password is incorrect.' });
+    }
+  }
+
+  const newHash = bcrypt.hashSync(String(newPassword), 12);
+  db.prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?').run(
+    newHash,
+    req.user.id
+  );
+
+  const user = sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id));
+  res.json({ user });
+});
+
+app.get('/api/users/me/recovery-codes', authMiddleware, (req, res) => {
+  const total = db
+    .prepare('SELECT COUNT(*) as count FROM recovery_codes WHERE user_id = ?')
+    .get(req.user.id).count;
+  const remaining = db
+    .prepare('SELECT COUNT(*) as count FROM recovery_codes WHERE user_id = ? AND used_at IS NULL')
+    .get(req.user.id).count;
+  res.json({ total, remaining });
+});
+
+app.post('/api/users/me/recovery-codes/regenerate', authMiddleware, (req, res) => {
+  const codes = generateRecoveryCodesForUser(req.user.id, 6);
+  res.status(201).json({ codes });
+});
+
+app.get('/api/admin/reset-requests', authMiddleware, (req, res) => {
+  if (req.user.role !== 'Admin') {
+    return res.status(403).json({ error: 'Admin access required.' });
+  }
+  const usersMap = getUsersMap();
+  const rows = db
+    .prepare("SELECT * FROM password_reset_requests WHERE status = 'pending' ORDER BY created_at DESC")
+    .all();
+
+  res.json({
+    requests: rows.map((r) => ({
+      id: r.id,
+      userId: r.user_id,
+      user: usersMap.get(r.user_id) || null,
+      status: r.status,
+      createdAt: r.created_at,
+    })),
+  });
+});
+
+app.post('/api/admin/users/:id/reset-password', authMiddleware, (req, res) => {
+  if (req.user.role !== 'Admin') {
+    return res.status(403).json({ error: 'Only workspace admins can reset passwords.' });
+  }
+  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id);
+  if (!target) {
+    return res.status(404).json({ error: 'User not found.' });
+  }
+
+  const temporaryPassword = `DM-${randomGroup(4)}-${randomGroup(4)}`;
+  const hash = bcrypt.hashSync(temporaryPassword, 12);
+  const now = new Date().toISOString();
+
+  db.prepare('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?').run(
+    hash,
+    target.id
+  );
+  db.prepare(
+    "UPDATE password_reset_requests SET status = 'resolved', resolved_at = ?, resolved_by = ? WHERE user_id = ? AND status = 'pending'"
+  ).run(now, req.user.id, target.id);
+
+  broadcastResetRequestsToAdmins();
+  res.json({
+    ok: true,
+    user: sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(target.id)),
+    temporaryPassword,
+  });
 });
 
 // ==================== USERS & ADMIN TEAM MANAGEMENT ====================

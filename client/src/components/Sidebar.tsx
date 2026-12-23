@@ -24,6 +24,7 @@ interface SidebarProps {
   channels: Channel[];
   section: WorkspaceSection;
   openTaskCount: number;
+  pendingResetCount: number;
   isClockedIn: boolean;
   runningTimer: TimeEntry | null;
   connected: boolean;
@@ -45,6 +46,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   channels,
   section,
   openTaskCount,
+  pendingResetCount,
   isClockedIn,
   runningTimer,
   connected,
@@ -224,6 +226,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span className="flex items-center gap-2.5">
                 <Users className="w-4 h-4" /> Team Directory
               </span>
+              {pendingResetCount > 0 && (
+                <span
+                  className="font-mono-num text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500 text-white font-bold"
+                  title="Pending password reset requests"
+                >
+                  {pendingResetCount}
+                </span>
+              )}
             </button>
           </div>
         </div>

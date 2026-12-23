@@ -55,7 +55,27 @@ export function initSchema() {
       presence TEXT NOT NULL DEFAULT 'offline',
       status_emoji TEXT NOT NULL DEFAULT '',
       status_text TEXT NOT NULL DEFAULT '',
+      must_change_password INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS password_reset_requests (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at TEXT NOT NULL,
+      resolved_at TEXT,
+      resolved_by TEXT,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS recovery_codes (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      code_hash TEXT NOT NULL,
+      used_at TEXT,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
 
     CREATE TABLE IF NOT EXISTS channels (
@@ -163,6 +183,12 @@ export function initSchema() {
       FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE SET NULL
     );
   `);
+
+  // Safe migration for existing databases created prior to must_change_password
+  const userCols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+  if (!userCols.includes('must_change_password')) {
+    db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;');
+  }
 }
 
 export function sanitizeUser(row) {
@@ -178,6 +204,7 @@ export function sanitizeUser(row) {
     presence: row.presence,
     statusEmoji: row.status_emoji,
     statusText: row.status_text,
+    mustChangePassword: Boolean(row.must_change_password),
     createdAt: row.created_at,
   };
 }
