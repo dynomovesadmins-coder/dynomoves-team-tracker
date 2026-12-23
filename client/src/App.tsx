@@ -740,6 +740,7 @@ export function App() {
       {recoveryCodesToShow && (
         <RecoveryCodesModal
           codes={recoveryCodesToShow}
+          user={currentUser}
           onClose={() => setRecoveryCodesToShow(null)}
         />
       )}

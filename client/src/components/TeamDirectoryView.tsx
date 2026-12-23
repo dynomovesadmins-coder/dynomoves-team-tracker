@@ -4,6 +4,7 @@ import {
   Check,
   Clock,
   Copy,
+  FileText,
   KanbanSquare,
   KeyRound,
   MessageSquare,
@@ -16,6 +17,7 @@ import {
 import type { PasswordResetRequest, Task, TimeEntry, User } from '../types';
 import { Avatar } from './Avatar';
 import { formatDurationHuman, formatTimeShort } from '../lib/format';
+import { downloadPasswordResetDoc } from '../lib/docExport';
 
 interface TeamDirectoryViewProps {
   users: User[];
@@ -426,13 +428,29 @@ export const TeamDirectoryView: React.FC<TeamDirectoryViewProps> = ({
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setIssuedReset(null)}
-              className="mt-4 w-full py-2 rounded-xl surface-subtle hover-surface text-xs font-semibold cursor-pointer"
-            >
-              Done
-            </button>
+            <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  downloadPasswordResetDoc({
+                    userName: issuedReset.user.name,
+                    phone: issuedReset.user.phone,
+                    temporaryPassword: issuedReset.temporaryPassword,
+                    adminName: currentUser.name,
+                  })
+                }
+                className="py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-sm shadow-indigo-600/20"
+              >
+                <FileText className="w-3.5 h-3.5" /> Download .doc File
+              </button>
+              <button
+                type="button"
+                onClick={() => setIssuedReset(null)}
+                className="py-2.5 px-3 rounded-xl surface-subtle hover-surface text-xs font-semibold cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
           </div>
         </div>
       )}

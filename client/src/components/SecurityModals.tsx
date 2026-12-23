@@ -1,6 +1,18 @@
 import React, { useState } from 'react';
-import { Check, Copy, Download, Eye, EyeOff, KeyRound, Lock, ShieldAlert, ShieldCheck } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  Download,
+  Eye,
+  EyeOff,
+  FileText,
+  KeyRound,
+  Lock,
+  ShieldAlert,
+  ShieldCheck,
+} from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { downloadRecoveryCodesDoc } from '../lib/docExport';
 import type { User } from '../types';
 
 interface ForcePasswordChangeModalProps {
@@ -122,6 +134,7 @@ export const ForcePasswordChangeModal: React.FC<ForcePasswordChangeModalProps> =
 
 interface RecoveryCodesModalProps {
   codes: string[];
+  user?: User;
   title?: string;
   subtitle?: string;
   onClose: () => void;
@@ -129,6 +142,7 @@ interface RecoveryCodesModalProps {
 
 export const RecoveryCodesModal: React.FC<RecoveryCodesModalProps> = ({
   codes,
+  user,
   title = 'Save Your Emergency Recovery Codes',
   subtitle = 'Each code can be used once to recover your account if you ever forget your password. They will not be shown again.',
   onClose,
@@ -179,21 +193,34 @@ export const RecoveryCodesModal: React.FC<RecoveryCodesModalProps> = ({
           ))}
         </div>
 
-        <div className="mt-4 flex items-center gap-2">
+        <div className="mt-4 grid grid-cols-3 gap-2">
           <button
             type="button"
             onClick={handleCopy}
-            className="flex-1 py-2 px-3 rounded-xl surface-subtle hover-surface text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            className="py-2 px-2.5 rounded-xl surface-subtle hover-surface text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
           >
             {copied ? <Check className="w-3.5 h-3.5 text-indigo-500" /> : <Copy className="w-3.5 h-3.5" />}
-            {copied ? 'Copied!' : 'Copy All'}
+            {copied ? 'Copied!' : 'Copy'}
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              downloadRecoveryCodesDoc({
+                userName: user?.name || 'DynoMoves Admin',
+                phone: user?.phone || '',
+                codes,
+              })
+            }
+            className="py-2 px-2.5 rounded-xl bg-indigo-500/14 hover:bg-indigo-500/22 text-indigo-600 dark:text-indigo-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <FileText className="w-3.5 h-3.5" /> Save .doc
           </button>
           <button
             type="button"
             onClick={handleDownload}
-            className="flex-1 py-2 px-3 rounded-xl surface-subtle hover-surface text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            className="py-2 px-2.5 rounded-xl surface-subtle hover-surface text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
           >
-            <Download className="w-3.5 h-3.5" /> Download .txt
+            <Download className="w-3.5 h-3.5" /> Save .txt
           </button>
         </div>
 
