@@ -7,6 +7,7 @@ import {
   Pin,
   Search,
   Send,
+  Settings2,
   Smile,
   Users,
   X,
@@ -34,6 +35,7 @@ interface ChannelViewProps {
   onTypingChange: (isTyping: boolean) => void;
   onOpenSearch: () => void;
   onOpenTasks: () => void;
+  onEditChannel?: (channel: Channel) => void;
 }
 
 export const ChannelView: React.FC<ChannelViewProps> = ({
@@ -51,6 +53,7 @@ export const ChannelView: React.FC<ChannelViewProps> = ({
   onTypingChange,
   onOpenSearch,
   onOpenTasks,
+  onEditChannel,
 }) => {
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -161,6 +164,16 @@ export const ChannelView: React.FC<ChannelViewProps> = ({
               <Users className="w-3.5 h-3.5" />
               <span className="font-mono-num">{channel.memberCount}</span>
             </div>
+          )}
+
+          {channel.type !== 'dm' && currentUser.role === 'Admin' && onEditChannel && (
+            <button
+              onClick={() => onEditChannel(channel)}
+              className="p-2 rounded-lg surface-subtle hover-surface text-ink-2 cursor-pointer"
+              title="Edit channel settings (Admin)"
+            >
+              <Settings2 className="w-3.5 h-3.5" />
+            </button>
           )}
 
           <button

@@ -28,6 +28,41 @@ export const db = new DatabaseSync(dbPath);
 db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA foreign_keys = ON;');
 
+export const SUPER_ADMIN_PHONE_DIGITS = String(
+  process.env.ADMIN_PHONE || '917899375617'
+).replace(/\D/g, '');
+
+export function phoneDigits(raw) {
+  return String(raw || '').replace(/\D/g, '');
+}
+
+export function isSuperAdminPhone(raw) {
+  return phoneDigits(raw) === SUPER_ADMIN_PHONE_DIGITS;
+}
+
+export function findUserByPhone(raw) {
+  const normalized = normalizePhone(raw);
+  if (!normalized) return null;
+  let row = db.prepare('SELECT * FROM users WHERE phone = ?').get(normalized);
+  if (row) return row;
+  // Also match regardless of leading '+' (e.g., 917899375617 vs +917899375617)
+  const digits = phoneDigits(raw);
+  const all = db.prepare('SELECT * FROM users').all();
+  return all.find((u) => phoneDigits(u.phone) === digits) || null;
+}
+
+export function enforceSingleAdmin() {
+  const users = db.prepare('SELECT id, phone, role FROM users').all();
+  for (const u of users) {
+    const shouldBeAdmin = isSuperAdminPhone(u.phone);
+    if (shouldBeAdmin && u.role !== 'Admin') {
+      db.prepare("UPDATE users SET role = 'Admin' WHERE id = ?").run(u.id);
+    } else if (!shouldBeAdmin && u.role === 'Admin') {
+      db.prepare("UPDATE users SET role = 'Member' WHERE id = ?").run(u.id);
+    }
+  }
+}
+
 export function normalizePhone(raw) {
   const str = String(raw || '').trim();
   const hasPlus = str.startsWith('+');
@@ -189,15 +224,23 @@ export function initSchema() {
   if (!userCols.includes('must_change_password')) {
     db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;');
   }
+
+  // Strictly enforce that only SUPER_ADMIN_PHONE_DIGITS has Admin role
+  enforceSingleAdmin();
 }
 
 export function sanitizeUser(row) {
   if (!row) return null;
+  const effectiveRole = isSuperAdminPhone(row.phone)
+    ? 'Admin'
+    : row.role === 'Admin'
+    ? 'Member'
+    : row.role;
   return {
     id: row.id,
     name: row.name,
     phone: row.phone,
-    role: row.role,
+    role: effectiveRole,
     title: row.title,
     avatarColor: row.avatar_color,
     avatarInitials: row.avatar_initials,

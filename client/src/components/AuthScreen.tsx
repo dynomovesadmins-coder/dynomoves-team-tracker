@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -30,7 +30,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   isDark,
   onToggleTheme,
 }) => {
-  const [initialized, setInitialized] = useState<boolean>(true);
   const [mode, setMode] = useState<'login' | 'register' | 'forgot'>('login');
   const [forgotTab, setForgotTab] = useState<'request' | 'code'>('request');
 
@@ -45,17 +44,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
-
-  useEffect(() => {
-    apiRequest<{ initialized: boolean }>('/api/auth/status')
-      .then((res) => {
-        setInitialized(res.initialized);
-        if (!res.initialized) {
-          setMode('register');
-        }
-      })
-      .catch(() => {});
-  }, []);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -230,7 +218,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       : 'text-ink-2 hover:text-ink'
                   }`}
                 >
-                  {initialized ? 'Create Account' : 'Admin Setup'}
+                  Create Account
                 </button>
               </div>
             ) : (
@@ -253,18 +241,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   ? 'Sign in to DynoMoves'
                   : mode === 'forgot'
                   ? 'Reset your password'
-                  : initialized
-                  ? 'Create your account'
-                  : 'Set up Workspace Admin'}
+                  : 'Create your account'}
               </h2>
               <p className="text-xs text-ink-2 mt-1">
                 {mode === 'login'
                   ? 'Enter your registered phone number and password.'
                   : mode === 'forgot'
-                  ? 'Notify your Workspace Admin for a temporary password, or use an emergency recovery code.'
-                  : initialized
-                  ? 'Register with your phone number to join the DynoMoves workspace.'
-                  : 'Create the first administrator account for your DynoMoves workspace.'}
+                  ? 'Notify the Workspace Admin to receive your reset password, or use an Admin recovery code.'
+                  : 'Register with your phone number to join the DynoMoves workspace.'}
               </p>
             </div>
 
@@ -476,9 +460,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   ? forgotTab === 'request'
                     ? 'Notify Workspace Admin'
                     : 'Reset Password & Sign In'
-                  : initialized
-                  ? 'Create Account'
-                  : 'Create Admin Account'}
+                  : 'Create Account'}
                 <ArrowRight className="w-4 h-4" />
               </button>
             </form>

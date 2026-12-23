@@ -1,6 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { Hash, KeyRound, Lock, MessageSquarePlus, ShieldCheck, Sparkles, X } from 'lucide-react';
-import type { PresenceStatus, User } from '../types';
+import {
+  Hash,
+  KeyRound,
+  Lock,
+  MessageSquarePlus,
+  Settings2,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type { Channel, PresenceStatus, User } from '../types';
 import { apiRequest } from '../lib/api';
 import { Avatar } from './Avatar';
 
@@ -185,6 +195,240 @@ export const CreateChannelModal: React.FC<CreateChannelModalProps> = ({
   );
 };
 
+interface EditChannelModalProps {
+  channel: Channel | null;
+  users: User[];
+  currentUser: User;
+  onClose: () => void;
+  onSave: (
+    channelId: string,
+    payload: {
+      name: string;
+      description: string;
+      type: 'public' | 'private';
+      memberIds: string[];
+    }
+  ) => Promise<void>;
+  onDelete: (channelId: string) => Promise<void>;
+}
+
+export const EditChannelModal: React.FC<EditChannelModalProps> = ({
+  channel,
+  users,
+  currentUser,
+  onClose,
+  onSave,
+  onDelete,
+}) => {
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [type, setType] = useState<'public' | 'private'>('public');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!channel) return;
+    setName(channel.name);
+    setDescription(channel.description || '');
+    setType(channel.type === 'private' ? 'private' : 'public');
+    setSelectedIds(channel.memberIds.filter((id) => id !== currentUser.id));
+    setError('');
+  }, [channel, currentUser.id]);
+
+  if (!channel) return null;
+
+  const isGeneral = channel.id === 'ch-general';
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!channel) return;
+    setError('');
+    setBusy(true);
+    try {
+      await onSave(channel.id, { name, description, type, memberIds: selectedIds });
+      onClose();
+    } catch (err: any) {
+      setError(err.message || 'Could not update channel');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDelete() {
+    if (!channel || isGeneral) return;
+    setBusy(true);
+    setError('');
+    try {
+      await onDelete(channel.id);
+      onClose();
+    } catch (err: any) {
+      setError(err.message || 'Could not delete channel');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-md rounded-2xl surface-card shadow-2xl p-6"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between mb-4">
+          <div className="flex items-center gap-2">
+            <Settings2 className="w-4 h-4 text-indigo-500" />
+            <h2 className="font-bold text-base">Edit #{channel.displayName}</h2>
+          </div>
+          <button
+            onClick={onClose}
+            className="p-1.5 rounded-lg hover-surface text-ink-2 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {error && (
+          <div className="mb-3 px-3 py-2 rounded-xl bg-rose-500/12 text-rose-500 text-xs">
+            {error}
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} className="space-y-3.5">
+          <div>
+            <label className="block text-xs font-medium text-ink-2 mb-1">Channel Name</label>
+            <div className="relative">
+              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-3">
+                {type === 'private' ? (
+                  <Lock className="w-3.5 h-3.5" />
+                ) : (
+                  <Hash className="w-3.5 h-3.5" />
+                )}
+              </span>
+              <input
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="w-full pl-8 pr-3 py-2 rounded-xl surface-subtle border border-hairline text-sm outline-none focus:border-indigo-500"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-ink-2 mb-1">Description</label>
+            <input
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="What is this channel about?"
+              className="w-full px-3 py-2 rounded-xl surface-subtle border border-hairline text-sm outline-none focus:border-indigo-500"
+            />
+          </div>
+
+          {!isGeneral && (
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setType('public')}
+                className={`p-3 rounded-xl border text-left cursor-pointer transition-colors ${
+                  type === 'public'
+                    ? 'bg-indigo-500/12 border-indigo-500/40'
+                    : 'surface-subtle border-hairline'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 text-xs font-semibold">
+                  <Hash className="w-3.5 h-3.5" /> Public
+                </div>
+                <div className="text-[11px] text-ink-3 mt-0.5">Everyone in DynoMoves</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setType('private')}
+                className={`p-3 rounded-xl border text-left cursor-pointer transition-colors ${
+                  type === 'private'
+                    ? 'bg-indigo-500/12 border-indigo-500/40'
+                    : 'surface-subtle border-hairline'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 text-xs font-semibold">
+                  <Lock className="w-3.5 h-3.5" /> Private
+                </div>
+                <div className="text-[11px] text-ink-3 mt-0.5">Selected teammates only</div>
+              </button>
+            </div>
+          )}
+
+          {type === 'private' && !isGeneral && (
+            <div>
+              <label className="block text-xs font-medium text-ink-2 mb-1.5">Channel Members</label>
+              <div className="max-h-36 overflow-y-auto space-y-1 p-2 rounded-xl surface-subtle">
+                {users
+                  .filter((u) => u.id !== currentUser.id)
+                  .map((u) => {
+                    const checked = selectedIds.includes(u.id);
+                    return (
+                      <label
+                        key={u.id}
+                        className="flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover-surface cursor-pointer text-xs"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setSelectedIds((prev) =>
+                              checked ? prev.filter((id) => id !== u.id) : [...prev, u.id]
+                            )
+                          }
+                          className="accent-indigo-600"
+                        />
+                        <Avatar user={u} size="xs" />
+                        <span className="font-medium">{u.name}</span>
+                      </label>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between pt-3 border-t border-hairline">
+            {!isGeneral ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleDelete}
+                className="px-3 py-1.5 rounded-xl text-rose-500 hover:bg-rose-500/10 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Delete
+              </button>
+            ) : (
+              <div />
+            )}
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-3.5 py-2 rounded-xl surface-subtle text-xs font-medium text-ink-2 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer"
+              >
+                {busy ? 'Saving...' : 'Save Channel'}
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
 interface NewDmModalProps {
   open: boolean;
   users: User[];
@@ -296,12 +540,12 @@ export const StatusModal: React.FC<StatusModalProps> = ({
   const [codesInfo, setCodesInfo] = useState<{ total: number; remaining: number } | null>(null);
 
   useEffect(() => {
-    if (open && tab === 'security') {
+    if (open && tab === 'security' && user.role === 'Admin') {
       apiRequest<{ total: number; remaining: number }>('/api/users/me/recovery-codes')
         .then(setCodesInfo)
         .catch(() => {});
     }
-  }, [open, tab]);
+  }, [open, tab, user.role]);
 
   if (!open) return null;
 
@@ -538,31 +782,33 @@ export const StatusModal: React.FC<StatusModalProps> = ({
               </button>
             </form>
 
-            <div className="pt-4 border-t border-hairline space-y-2.5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5 text-xs font-semibold">
-                  <KeyRound className="w-3.5 h-3.5 text-indigo-500" />
-                  Emergency Recovery Codes
+            {user.role === 'Admin' && (
+              <div className="pt-4 border-t border-hairline space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold">
+                    <KeyRound className="w-3.5 h-3.5 text-indigo-500" />
+                    Admin Emergency Recovery Codes
+                  </div>
+                  {codesInfo && (
+                    <span className="font-mono-num text-[11px] text-ink-3">
+                      {codesInfo.remaining}/{codesInfo.total} unused
+                    </span>
+                  )}
                 </div>
-                {codesInfo && (
-                  <span className="font-mono-num text-[11px] text-ink-3">
-                    {codesInfo.remaining}/{codesInfo.total} unused
-                  </span>
-                )}
+                <p className="text-[11px] text-ink-3 leading-relaxed">
+                  Generate one-time recovery codes so you can recover the Admin account even if locked out.
+                  Generating new codes invalidates any previous ones.
+                </p>
+                <button
+                  type="button"
+                  disabled={secBusy}
+                  onClick={handleGenerateCodes}
+                  className="w-full py-2 rounded-xl surface-subtle hover-surface border border-hairline text-xs font-semibold cursor-pointer"
+                >
+                  Generate 6 New Recovery Codes
+                </button>
               </div>
-              <p className="text-[11px] text-ink-3 leading-relaxed">
-                Generate one-time recovery codes so you can reset your password even if you are locked out.
-                Generating new codes invalidates any previous ones.
-              </p>
-              <button
-                type="button"
-                disabled={secBusy}
-                onClick={handleGenerateCodes}
-                className="w-full py-2 rounded-xl surface-subtle hover-surface border border-hairline text-xs font-semibold cursor-pointer"
-              >
-                Generate 6 New Recovery Codes
-              </button>
-            </div>
+            )}
           </div>
         )}
       </div>

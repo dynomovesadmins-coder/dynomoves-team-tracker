@@ -10,7 +10,16 @@ import multer from 'multer';
 import { v4 as uuid } from 'uuid';
 import { Server } from 'socket.io';
 
-import { db, initSchema, isValidPhone, normalizePhone, sanitizeUser, uploadsDir } from './db.js';
+import {
+  db,
+  findUserByPhone,
+  initSchema,
+  isSuperAdminPhone,
+  isValidPhone,
+  normalizePhone,
+  sanitizeUser,
+  uploadsDir,
+} from './db.js';
 import { authMiddleware, signToken, verifyToken } from './auth.js';
 import { bootstrapWorkspace, pickAvatarColor, getInitials } from './seed.js';
 import {
@@ -257,13 +266,12 @@ app.post('/api/auth/register', authRateLimit, (req, res) => {
     return res.status(400).json({ error: 'Password must be at least 8 characters long.' });
   }
 
-  const exists = db.prepare('SELECT id FROM users WHERE phone = ?').get(normalizedPhone);
+  const exists = findUserByPhone(normalizedPhone);
   if (exists) {
     return res.status(409).json({ error: 'An account with this phone number already exists.' });
   }
 
-  const userCount = db.prepare('SELECT COUNT(*) as count FROM users').get().count;
-  const assignedRole = userCount === 0 ? 'Admin' : 'Member';
+  const assignedRole = isSuperAdminPhone(normalizedPhone) ? 'Admin' : 'Member';
 
   const id = `u-${uuid().slice(0, 8)}`;
   const createdAt = new Date().toISOString();
@@ -323,7 +331,7 @@ app.post('/api/auth/login', authRateLimit, (req, res) => {
     return res.status(400).json({ error: 'Phone number and password are required.' });
   }
 
-  const row = db.prepare('SELECT * FROM users WHERE phone = ?').get(normalizedPhone);
+  const row = findUserByPhone(normalizedPhone);
   if (!row || !bcrypt.compareSync(String(password), row.password_hash)) {
     return res.status(401).json({ error: 'Invalid phone number or password.' });
   }
@@ -369,10 +377,12 @@ function generateRecoveryCodesForUser(userId, count = 6) {
   return plainCodes;
 }
 
-function broadcastResetRequestsToAdmins() {
-  const admins = db.prepare("SELECT id FROM users WHERE role = 'Admin'").all();
+function broadcastResetRequestsToAdmins(requesterName = null) {
+  const admins = db.prepare("SELECT id, phone FROM users WHERE role = 'Admin'").all();
   for (const a of admins) {
-    io.to(`user:${a.id}`).emit('reset-requests:updated', {});
+    if (isSuperAdminPhone(a.phone)) {
+      io.to(`user:${a.id}`).emit('reset-requests:updated', { requesterName });
+    }
   }
 }
 
@@ -382,7 +392,7 @@ app.post('/api/auth/forgot-password', authRateLimit, (req, res) => {
     return res.status(400).json({ error: 'Please enter a valid phone number.' });
   }
 
-  const user = db.prepare('SELECT id FROM users WHERE phone = ?').get(normalizedPhone);
+  const user = findUserByPhone(normalizedPhone);
   if (user) {
     const existing = db
       .prepare("SELECT id FROM password_reset_requests WHERE user_id = ? AND status = 'pending'")
@@ -399,14 +409,14 @@ app.post('/api/auth/forgot-password', authRateLimit, (req, res) => {
         VALUES (?, ?, 'pending', ?)
       `).run(uuid(), user.id, now);
     }
-    broadcastResetRequestsToAdmins();
+    broadcastResetRequestsToAdmins(user.name);
   }
 
   // Always return generic response to prevent phone enumeration
   res.json({
     ok: true,
     message:
-      'If an account exists for that phone number, your Workspace Admin has been notified to issue a temporary reset password.',
+      'If an account exists for that phone number, the Workspace Admin has been notified to issue your reset password.',
   });
 });
 
@@ -424,8 +434,8 @@ app.post('/api/auth/recover-with-code', authRateLimit, (req, res) => {
     return res.status(400).json({ error: 'New password must be at least 8 characters long.' });
   }
 
-  const userRow = db.prepare('SELECT * FROM users WHERE phone = ?').get(normalizedPhone);
-  if (!userRow) {
+  const userRow = findUserByPhone(normalizedPhone);
+  if (!userRow || !isSuperAdminPhone(userRow.phone)) {
     return res.status(401).json({ error: 'Invalid phone number or recovery code.' });
   }
 
@@ -488,6 +498,9 @@ app.post('/api/auth/change-password', authMiddleware, (req, res) => {
 });
 
 app.get('/api/users/me/recovery-codes', authMiddleware, (req, res) => {
+  if (!isSuperAdminPhone(req.user.phone)) {
+    return res.status(403).json({ error: 'Recovery codes are restricted to the Workspace Admin.' });
+  }
   const total = db
     .prepare('SELECT COUNT(*) as count FROM recovery_codes WHERE user_id = ?')
     .get(req.user.id).count;
@@ -498,12 +511,15 @@ app.get('/api/users/me/recovery-codes', authMiddleware, (req, res) => {
 });
 
 app.post('/api/users/me/recovery-codes/regenerate', authMiddleware, (req, res) => {
+  if (!isSuperAdminPhone(req.user.phone)) {
+    return res.status(403).json({ error: 'Recovery codes are restricted to the Workspace Admin.' });
+  }
   const codes = generateRecoveryCodesForUser(req.user.id, 6);
   res.status(201).json({ codes });
 });
 
 app.get('/api/admin/reset-requests', authMiddleware, (req, res) => {
-  if (req.user.role !== 'Admin') {
+  if (!isSuperAdminPhone(req.user.phone)) {
     return res.status(403).json({ error: 'Admin access required.' });
   }
   const usersMap = getUsersMap();
@@ -523,8 +539,8 @@ app.get('/api/admin/reset-requests', authMiddleware, (req, res) => {
 });
 
 app.post('/api/admin/users/:id/reset-password', authMiddleware, (req, res) => {
-  if (req.user.role !== 'Admin') {
-    return res.status(403).json({ error: 'Only workspace admins can reset passwords.' });
+  if (!isSuperAdminPhone(req.user.phone)) {
+    return res.status(403).json({ error: 'Only the Workspace Admin can reset passwords.' });
   }
   const target = db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id);
   if (!target) {
@@ -560,12 +576,12 @@ app.get('/api/users', authMiddleware, (_req, res) => {
 
 // Admin: directly create a team member with phone + password
 app.post('/api/users', authMiddleware, (req, res) => {
-  if (req.user.role !== 'Admin') {
-    return res.status(403).json({ error: 'Only workspace admins can add team members.' });
+  if (!isSuperAdminPhone(req.user.phone)) {
+    return res.status(403).json({ error: 'Only the Workspace Admin can add team members.' });
   }
   const { name, phone, password, title = 'Team Member', role = 'Member' } = req.body || {};
   const normalizedPhone = normalizePhone(phone);
-  const allowedRoles = ['Admin', 'Lead', 'Member'];
+  const allowedRoles = ['Lead', 'Member'];
 
   if (!name?.trim() || !isValidPhone(normalizedPhone) || !password || String(password).length < 8) {
     return res
@@ -573,7 +589,7 @@ app.post('/api/users', authMiddleware, (req, res) => {
       .json({ error: 'Valid name, phone number, and password (min 8 chars) are required.' });
   }
 
-  const exists = db.prepare('SELECT id FROM users WHERE phone = ?').get(normalizedPhone);
+  const exists = findUserByPhone(normalizedPhone);
   if (exists) {
     return res.status(409).json({ error: 'A member with this phone number already exists.' });
   }
@@ -581,7 +597,11 @@ app.post('/api/users', authMiddleware, (req, res) => {
   const id = `u-${uuid().slice(0, 8)}`;
   const createdAt = new Date().toISOString();
   const hash = bcrypt.hashSync(String(password), 12);
-  const finalRole = allowedRoles.includes(role) ? role : 'Member';
+  const finalRole = isSuperAdminPhone(normalizedPhone)
+    ? 'Admin'
+    : allowedRoles.includes(role)
+    ? role
+    : 'Member';
 
   db.prepare(`
     INSERT INTO users (id, name, phone, password_hash, role, title, avatar_color, avatar_initials, presence, status_emoji, status_text, created_at)
@@ -634,17 +654,20 @@ app.patch('/api/users/me', authMiddleware, (req, res) => {
   res.json({ user: updated });
 });
 
-// Admin: update member role
+// Admin: update member role (Admin role is strictly reserved for SUPER_ADMIN_PHONE_DIGITS)
 app.patch('/api/users/:id/role', authMiddleware, (req, res) => {
-  if (req.user.role !== 'Admin') {
-    return res.status(403).json({ error: 'Only workspace admins can change roles.' });
+  if (!isSuperAdminPhone(req.user.phone)) {
+    return res.status(403).json({ error: 'Only the Workspace Admin can change roles.' });
   }
   const { role } = req.body || {};
-  if (!['Admin', 'Lead', 'Member'].includes(role)) {
-    return res.status(400).json({ error: 'Invalid role.' });
+  if (!['Lead', 'Member'].includes(role)) {
+    return res.status(400).json({ error: 'Members can only be assigned Member or Lead role.' });
   }
   const target = db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id);
   if (!target) return res.status(404).json({ error: 'User not found.' });
+  if (isSuperAdminPhone(target.phone)) {
+    return res.status(400).json({ error: 'Workspace Admin role cannot be changed.' });
+  }
 
   db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, req.params.id);
   const updated = sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id));
@@ -660,6 +683,9 @@ app.get('/api/channels', authMiddleware, (req, res) => {
 });
 
 app.post('/api/channels', authMiddleware, (req, res) => {
+  if (!isSuperAdminPhone(req.user.phone)) {
+    return res.status(403).json({ error: 'Only the Workspace Admin can create channels.' });
+  }
   const { name, description = '', type = 'public', memberIds = [] } = req.body || {};
   const slug = (name || '')
     .trim()
@@ -712,6 +738,100 @@ app.post('/api/channels', authMiddleware, (req, res) => {
   const channelForCreator = getChannelsForUser(req.user.id).find((c) => c.id === id);
   broadcastToChannelMembers(id, 'channel:created', { channelId: id });
   res.status(201).json({ channel: channelForCreator });
+});
+
+app.patch('/api/channels/:id', authMiddleware, (req, res) => {
+  if (!isSuperAdminPhone(req.user.phone)) {
+    return res.status(403).json({ error: 'Only the Workspace Admin can edit channels.' });
+  }
+  const existing = db.prepare('SELECT * FROM channels WHERE id = ?').get(req.params.id);
+  if (!existing || existing.type === 'dm') {
+    return res.status(404).json({ error: 'Channel not found.' });
+  }
+
+  const { name, description, type, memberIds } = req.body || {};
+  let nextName = existing.name;
+  if (name !== undefined) {
+    const slug = String(name)
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-\s]/g, '')
+      .replace(/\s+/g, '-')
+      .slice(0, 40);
+    if (!slug) {
+      return res.status(400).json({ error: 'Channel name cannot be empty.' });
+    }
+    const conflict = db
+      .prepare("SELECT id FROM channels WHERE name = ? AND type != 'dm' AND id != ?")
+      .get(slug, existing.id);
+    if (conflict) {
+      return res.status(409).json({ error: `Channel #${slug} already exists.` });
+    }
+    nextName = slug;
+  }
+
+  const nextDescription =
+    description !== undefined ? String(description).trim() : existing.description;
+  const nextType =
+    existing.id === 'ch-general'
+      ? 'public'
+      : type === 'private' || type === 'public'
+      ? type
+      : existing.type;
+
+  db.prepare('UPDATE channels SET name = ?, description = ?, type = ? WHERE id = ?').run(
+    nextName,
+    nextDescription,
+    nextType,
+    existing.id
+  );
+
+  const now = new Date().toISOString();
+  const insertMember = db.prepare(
+    'INSERT OR IGNORE INTO channel_members (channel_id, user_id, last_read_at) VALUES (?, ?, ?)'
+  );
+  if (nextType === 'public') {
+    const allUsers = db.prepare('SELECT id FROM users').all();
+    for (const u of allUsers) {
+      insertMember.run(existing.id, u.id, now);
+    }
+  } else if (Array.isArray(memberIds)) {
+    const keepIds = new Set([req.user.id, ...memberIds]);
+    const currentMembers = db
+      .prepare('SELECT user_id FROM channel_members WHERE channel_id = ?')
+      .all(existing.id);
+    for (const m of currentMembers) {
+      if (!keepIds.has(m.user_id)) {
+        db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?').run(
+          existing.id,
+          m.user_id
+        );
+      }
+    }
+    for (const uid of keepIds) {
+      insertMember.run(existing.id, uid, now);
+    }
+  }
+
+  io.emit('channel:updated', { channelId: existing.id });
+  const channel = getChannelsForUser(req.user.id).find((c) => c.id === existing.id);
+  res.json({ channel });
+});
+
+app.delete('/api/channels/:id', authMiddleware, (req, res) => {
+  if (!isSuperAdminPhone(req.user.phone)) {
+    return res.status(403).json({ error: 'Only the Workspace Admin can delete channels.' });
+  }
+  const existing = db.prepare('SELECT * FROM channels WHERE id = ?').get(req.params.id);
+  if (!existing || existing.type === 'dm') {
+    return res.status(404).json({ error: 'Channel not found.' });
+  }
+  if (existing.id === 'ch-general') {
+    return res.status(400).json({ error: 'The #general channel cannot be deleted.' });
+  }
+  db.prepare('DELETE FROM channels WHERE id = ?').run(existing.id);
+  io.emit('channel:deleted', { channelId: existing.id });
+  res.json({ ok: true });
 });
 
 app.post('/api/channels/dm', authMiddleware, (req, res) => {

@@ -201,7 +201,6 @@ export const TeamDirectoryView: React.FC<TeamDirectoryViewProps> = ({
                       >
                         <option value="Member">Member</option>
                         <option value="Lead">Lead</option>
-                        <option value="Admin">Admin</option>
                       </select>
                     ) : (
                       <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full surface-subtle text-ink-2">
@@ -354,7 +353,6 @@ export const TeamDirectoryView: React.FC<TeamDirectoryViewProps> = ({
                   >
                     <option value="Member">Member</option>
                     <option value="Lead">Lead</option>
-                    <option value="Admin">Admin</option>
                   </select>
                 </div>
               </div>

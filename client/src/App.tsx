@@ -23,7 +23,12 @@ import { CheckinsView } from './components/CheckinsView';
 import { TimeTrackerView } from './components/TimeTrackerView';
 import { TeamDirectoryView } from './components/TeamDirectoryView';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
-import { CreateChannelModal, NewDmModal, StatusModal } from './components/WorkspaceModals';
+import {
+  CreateChannelModal,
+  EditChannelModal,
+  NewDmModal,
+  StatusModal,
+} from './components/WorkspaceModals';
 import { ForcePasswordChangeModal, RecoveryCodesModal } from './components/SecurityModals';
 
 export function App() {
@@ -59,6 +64,7 @@ export function App() {
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
+  const [editingChannel, setEditingChannel] = useState<Channel | null>(null);
   const [newDmOpen, setNewDmOpen] = useState(false);
   const [statusOpen, setStatusOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -233,6 +239,17 @@ export function App() {
       refreshChannels().catch(() => {});
     });
 
+    socket.on('channel:updated', () => {
+      refreshChannels().catch(() => {});
+    });
+
+    socket.on('channel:deleted', ({ channelId }: { channelId: string }) => {
+      refreshChannels().catch(() => {});
+      if (sectionRef.current.type === 'channel' && sectionRef.current.channelId === channelId) {
+        setSection({ type: 'channel', channelId: 'ch-general' });
+      }
+    });
+
     socket.on('message:new', (msg: Message) => {
       const currSec = sectionRef.current;
       const viewingChannel = currSec.type === 'channel' && currSec.channelId === msg.channelId;
@@ -313,9 +330,12 @@ export function App() {
       refreshTimeEntries().catch(() => {});
       refreshTasks().catch(() => {});
     });
-    socket.on('reset-requests:updated', () => {
+    socket.on('reset-requests:updated', ({ requesterName }: { requesterName?: string } = {}) => {
       if (currentUser.role === 'Admin') {
         refreshResetRequests().catch(() => {});
+        if (requesterName) {
+          showToast(`Password reset requested by ${requesterName} — check Team Directory`);
+        }
       }
     });
 
@@ -511,6 +531,7 @@ export function App() {
         onSelectSection={(next) => setSection(next)}
         onOpenSearch={() => setSearchOpen(true)}
         onOpenCreateChannel={() => setCreateChannelOpen(true)}
+        onOpenEditChannel={(ch) => setEditingChannel(ch)}
         onOpenNewDm={() => setNewDmOpen(true)}
         onOpenStatus={() => setStatusOpen(true)}
         onStopTimer={handleStopTimer}
@@ -541,6 +562,7 @@ export function App() {
               }}
               onOpenSearch={() => setSearchOpen(true)}
               onOpenTasks={() => setSection({ type: 'tasks' })}
+              onEditChannel={(ch) => setEditingChannel(ch)}
             />
             {activeThread && (
               <ThreadPanel
@@ -698,6 +720,29 @@ export function App() {
         currentUser={currentUser}
         onClose={() => setCreateChannelOpen(false)}
         onCreate={handleCreateChannel}
+      />
+
+      <EditChannelModal
+        channel={editingChannel}
+        users={users}
+        currentUser={currentUser}
+        onClose={() => setEditingChannel(null)}
+        onSave={async (channelId, payload) => {
+          const res = await apiRequest<{ channel: Channel }>(`/api/channels/${channelId}`, {
+            method: 'PATCH',
+            body: JSON.stringify(payload),
+          });
+          await refreshChannels();
+          showToast(`Updated #${res.channel.displayName}`);
+        }}
+        onDelete={async (channelId) => {
+          await apiRequest(`/api/channels/${channelId}`, { method: 'DELETE' });
+          await refreshChannels();
+          if (section.type === 'channel' && section.channelId === channelId) {
+            setSection({ type: 'channel', channelId: 'ch-general' });
+          }
+          showToast('Channel deleted');
+        }}
       />
 
       <NewDmModal

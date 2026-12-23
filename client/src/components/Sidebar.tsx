@@ -9,11 +9,11 @@ import {
   Moon,
   Plus,
   Search,
+  Settings2,
   Square,
   Sun,
   Users,
   X,
-  Zap,
 } from 'lucide-react';
 import type { Channel, TimeEntry, User, WorkspaceSection } from '../types';
 import { Avatar } from './Avatar';
@@ -34,6 +34,7 @@ interface SidebarProps {
   onSelectSection: (section: WorkspaceSection) => void;
   onOpenSearch: () => void;
   onOpenCreateChannel: () => void;
+  onOpenEditChannel: (channel: Channel) => void;
   onOpenNewDm: () => void;
   onOpenStatus: () => void;
   onStopTimer: (entryId: string) => void;
@@ -56,6 +57,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectSection,
   onOpenSearch,
   onOpenCreateChannel,
+  onOpenEditChannel,
   onOpenNewDm,
   onOpenStatus,
   onStopTimer,
@@ -244,23 +246,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span className="text-[10px] font-semibold uppercase tracking-wider text-ink-3">
               Channels
             </span>
-            <button
-              onClick={onOpenCreateChannel}
-              className="p-1 rounded-md hover-surface text-ink-3 hover:text-ink cursor-pointer"
-              title="Create channel"
-            >
-              <Plus className="w-3.5 h-3.5" />
-            </button>
+            {currentUser.role === 'Admin' && (
+              <button
+                onClick={onOpenCreateChannel}
+                className="p-1 rounded-md hover-surface text-ink-3 hover:text-ink cursor-pointer"
+                title="Create channel (Admin)"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
           <div className="space-y-0.5">
             {regularChannels.map((ch) => {
               const active = section.type === 'channel' && section.channelId === ch.id;
               return (
-                <button
+                <div
                   key={ch.id}
-                  onClick={() => choose({ type: 'channel', channelId: ch.id })}
-                  className={`w-full px-2.5 py-1.5 rounded-xl text-[13px] flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                  className={`group flex items-center rounded-xl transition-colors ${
                     active
                       ? 'bg-indigo-500/14 text-indigo-600 dark:text-indigo-300 font-semibold'
                       : ch.unreadCount > 0
@@ -268,20 +271,37 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       : 'text-ink-2 hover-surface hover:text-ink'
                   }`}
                 >
-                  <span className="flex items-center gap-2 min-w-0">
-                    {ch.type === 'private' ? (
-                      <Lock className="w-3.5 h-3.5 shrink-0 opacity-75" />
-                    ) : (
-                      <Hash className="w-3.5 h-3.5 shrink-0 opacity-75" />
-                    )}
-                    <span className="truncate">{ch.displayName}</span>
-                  </span>
-                  {ch.unreadCount > 0 && !active && (
-                    <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded-full bg-indigo-600 text-white font-bold shrink-0">
-                      {ch.unreadCount}
+                  <button
+                    onClick={() => choose({ type: 'channel', channelId: ch.id })}
+                    className="flex-1 min-w-0 px-2.5 py-1.5 text-[13px] flex items-center justify-between gap-2 text-left cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      {ch.type === 'private' ? (
+                        <Lock className="w-3.5 h-3.5 shrink-0 opacity-75" />
+                      ) : (
+                        <Hash className="w-3.5 h-3.5 shrink-0 opacity-75" />
+                      )}
+                      <span className="truncate">{ch.displayName}</span>
                     </span>
+                    {ch.unreadCount > 0 && !active && (
+                      <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded-full bg-indigo-600 text-white font-bold shrink-0">
+                        {ch.unreadCount}
+                      </span>
+                    )}
+                  </button>
+                  {currentUser.role === 'Admin' && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenEditChannel(ch);
+                      }}
+                      className="opacity-0 group-hover:opacity-100 p-1.5 mr-1 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 text-ink-3 hover:text-ink transition-opacity cursor-pointer"
+                      title={`Edit #${ch.displayName}`}
+                    >
+                      <Settings2 className="w-3.5 h-3.5" />
+                    </button>
                   )}
-                </button>
+                </div>
               );
             })}
           </div>
