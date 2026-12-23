@@ -1,0 +1,1042 @@
+import http from 'node:http';
+import path from 'node:path';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import cors from 'cors';
+import bcrypt from 'bcryptjs';
+import multer from 'multer';
+import { v4 as uuid } from 'uuid';
+import { Server } from 'socket.io';
+
+import { db, initSchema, sanitizeUser, uploadsDir } from './db.js';
+import { authMiddleware, signToken, verifyToken } from './auth.js';
+import { seedDatabase, pickAvatarColor, getInitials } from './seed.js';
+import {
+  enrichMessage,
+  enrichTask,
+  getChannelsForUser,
+  getUsersMap,
+  nextTaskKey,
+  statusLabel,
+} from './helpers.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+initSchema();
+seedDatabase();
+
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server, {
+  cors: {
+    origin: '*',
+    methods: ['GET', 'POST', 'PATCH', 'DELETE'],
+  },
+});
+
+app.use(cors());
+app.use(express.json({ limit: '5mb' }));
+app.use('/uploads', express.static(uploadsDir));
+
+// Multer config for real file uploads
+const storage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, uploadsDir),
+  filename: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '');
+    const safeBase = path
+      .basename(file.originalname || 'file', ext)
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 40);
+    cb(null, `${Date.now()}-${uuid().slice(0, 8)}-${safeBase}${ext}`);
+  },
+});
+
+const upload = multer({
+  storage,
+  limits: { fileSize: 10 * 1024 * 1024, files: 5 },
+});
+
+// Track active socket connections per user
+const userSockets = new Map();
+
+function broadcastToChannelMembers(channelId, event, payload) {
+  const ch = db.prepare('SELECT type FROM channels WHERE id = ?').get(channelId);
+  if (!ch) return;
+  if (ch.type === 'public') {
+    io.emit(event, payload);
+    return;
+  }
+  const members = db
+    .prepare('SELECT user_id FROM channel_members WHERE channel_id = ?')
+    .all(channelId);
+  for (const m of members) {
+    io.to(`user:${m.user_id}`).emit(event, payload);
+  }
+}
+
+function postSystemChannelMessage({ channelId, userId, content, kind = 'text', metadata = null }) {
+  if (!channelId) return null;
+  const ch = db.prepare('SELECT id FROM channels WHERE id = ?').get(channelId);
+  if (!ch) return null;
+  const id = uuid();
+  const createdAt = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO messages (id, channel_id, user_id, parent_id, content, kind, metadata, attachments, is_pinned, created_at)
+    VALUES (?, ?, ?, NULL, ?, ?, ?, '[]', 0, ?)
+  `).run(id, channelId, userId, content, kind, metadata ? JSON.stringify(metadata) : null, createdAt);
+
+  const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(id);
+  const enriched = enrichMessage(row);
+  broadcastToChannelMembers(channelId, 'message:new', enriched);
+  return enriched;
+}
+
+// Socket.IO auth & events
+io.use((socket, next) => {
+  const token = socket.handshake.auth?.token;
+  if (!token) return next(new Error('Unauthorized'));
+  const payload = verifyToken(token);
+  if (!payload?.sub) return next(new Error('Invalid token'));
+  const row = db.prepare('SELECT * FROM users WHERE id = ?').get(payload.sub);
+  if (!row) return next(new Error('User not found'));
+  socket.userId = row.id;
+  socket.userName = row.name;
+  next();
+});
+
+io.on('connection', (socket) => {
+  const uid = socket.userId;
+  socket.join(`user:${uid}`);
+
+  if (!userSockets.has(uid)) {
+    userSockets.set(uid, new Set());
+  }
+  userSockets.get(uid).add(socket.id);
+
+  // Set user online if currently offline
+  const current = db.prepare('SELECT presence FROM users WHERE id = ?').get(uid);
+  if (current && current.presence === 'offline') {
+    db.prepare('UPDATE users SET presence = ? WHERE id = ?').run('online', uid);
+    const updated = sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(uid));
+    io.emit('user:updated', updated);
+  }
+
+  socket.on('typing:start', ({ channelId }) => {
+    if (!channelId) return;
+    socket.broadcast.emit('typing:update', {
+      channelId,
+      userId: uid,
+      userName: socket.userName,
+      isTyping: true,
+    });
+  });
+
+  socket.on('typing:stop', ({ channelId }) => {
+    if (!channelId) return;
+    socket.broadcast.emit('typing:update', {
+      channelId,
+      userId: uid,
+      userName: socket.userName,
+      isTyping: false,
+    });
+  });
+
+  socket.on('disconnect', () => {
+    const set = userSockets.get(uid);
+    if (set) {
+      set.delete(socket.id);
+      if (set.size === 0) {
+        userSockets.delete(uid);
+        // Only mark offline if they have no other sockets
+        db.prepare('UPDATE users SET presence = ? WHERE id = ?').run('offline', uid);
+        const updated = sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(uid));
+        if (updated) io.emit('user:updated', updated);
+      }
+    }
+  });
+});
+
+// ==================== AUTH ROUTES ====================
+
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, service: 'dynomoves-team-tracker', time: new Date().toISOString() });
+});
+
+app.get('/api/auth/demo-accounts', (_req, res) => {
+  const rows = db
+    .prepare(
+      'SELECT id, name, email, role, title, avatar_color, avatar_initials FROM users ORDER BY created_at ASC LIMIT 5'
+    )
+    .all();
+  res.json({
+    accounts: rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      email: r.email,
+      role: r.role,
+      title: r.title,
+      avatarColor: r.avatar_color,
+      avatarInitials: r.avatar_initials,
+    })),
+  });
+});
+
+app.post('/api/auth/register', (req, res) => {
+  const { name, email, password, title } = req.body || {};
+  if (!name?.trim() || !email?.trim() || !password || password.length < 6) {
+    return res
+      .status(400)
+      .json({ error: 'Name, valid email, and a password of at least 6 characters are required.' });
+  }
+  const normalizedEmail = email.trim().toLowerCase();
+  const exists = db.prepare('SELECT id FROM users WHERE email = ?').get(normalizedEmail);
+  if (exists) {
+    return res.status(409).json({ error: 'An account with this email already exists.' });
+  }
+
+  const id = `u-${uuid().slice(0, 8)}`;
+  const createdAt = new Date().toISOString();
+  const hash = bcrypt.hashSync(password, 10);
+  const avatarColor = pickAvatarColor(normalizedEmail);
+  const avatarInitials = getInitials(name);
+
+  db.prepare(`
+    INSERT INTO users (id, name, email, password_hash, role, title, avatar_color, avatar_initials, presence, status_emoji, status_text, created_at)
+    VALUES (?, ?, ?, ?, 'Member', ?, ?, ?, 'online', '👋', 'New to DynoMoves', ?)
+  `).run(
+    id,
+    name.trim(),
+    normalizedEmail,
+    hash,
+    title?.trim() || 'Team Member',
+    avatarColor,
+    avatarInitials,
+    createdAt
+  );
+
+  // Auto-join all public channels
+  const publicChannels = db.prepare("SELECT id FROM channels WHERE type = 'public'").all();
+  const addMember = db.prepare(
+    'INSERT OR IGNORE INTO channel_members (channel_id, user_id, last_read_at) VALUES (?, ?, ?)'
+  );
+  for (const ch of publicChannels) {
+    addMember.run(ch.id, id, createdAt);
+  }
+
+  const user = sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(id));
+  const token = signToken(id);
+  io.emit('user:joined', user);
+
+  // Welcome message in #general
+  postSystemChannelMessage({
+    channelId: 'ch-general',
+    userId: id,
+    content: `Joined **DynoMoves Team Tracker** as *${user.title}*! Welcome aboard, ${user.name} 🎉`,
+    kind: 'system',
+  });
+
+  res.status(201).json({ token, user });
+});
+
+app.post('/api/auth/login', (req, res) => {
+  const { email, password } = req.body || {};
+  if (!email?.trim() || !password) {
+    return res.status(400).json({ error: 'Email and password are required.' });
+  }
+  const normalizedEmail = email.trim().toLowerCase();
+  const row = db.prepare('SELECT * FROM users WHERE email = ?').get(normalizedEmail);
+  if (!row || !bcrypt.compareSync(password, row.password_hash)) {
+    return res.status(401).json({ error: 'Invalid email or password.' });
+  }
+
+  db.prepare("UPDATE users SET presence = 'online' WHERE id = ?").run(row.id);
+  const user = sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(row.id));
+  const token = signToken(row.id);
+  io.emit('user:updated', user);
+
+  res.json({ token, user });
+});
+
+app.get('/api/auth/me', authMiddleware, (req, res) => {
+  res.json({ user: req.user });
+});
+
+// ==================== USERS ROUTES ====================
+
+app.get('/api/users', authMiddleware, (_req, res) => {
+  const rows = db.prepare('SELECT * FROM users ORDER BY name ASC').all();
+  res.json({ users: rows.map(sanitizeUser) });
+});
+
+app.patch('/api/users/me', authMiddleware, (req, res) => {
+  const { name, title, presence, statusEmoji, statusText } = req.body || {};
+  const allowedPresence = ['online', 'away', 'busy', 'offline'];
+
+  const current = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  const nextName = name?.trim() || current.name;
+  const nextTitle = title !== undefined ? title.trim() : current.title;
+  const nextPresence = allowedPresence.includes(presence) ? presence : current.presence;
+  const nextEmoji = statusEmoji !== undefined ? statusEmoji : current.status_emoji;
+  const nextStatusText = statusText !== undefined ? statusText : current.status_text;
+  const nextInitials = getInitials(nextName);
+
+  db.prepare(`
+    UPDATE users
+    SET name = ?, title = ?, avatar_initials = ?, presence = ?, status_emoji = ?, status_text = ?
+    WHERE id = ?
+  `).run(nextName, nextTitle, nextInitials, nextPresence, nextEmoji, nextStatusText, req.user.id);
+
+  const updated = sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id));
+  io.emit('user:updated', updated);
+  res.json({ user: updated });
+});
+
+// ==================== CHANNELS & DMs ====================
+
+app.get('/api/channels', authMiddleware, (req, res) => {
+  const channels = getChannelsForUser(req.user.id);
+  res.json({ channels });
+});
+
+app.post('/api/channels', authMiddleware, (req, res) => {
+  const { name, description = '', type = 'public', memberIds = [] } = req.body || {};
+  const slug = (name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-\s]/g, '')
+    .replace(/\s+/g, '-')
+    .slice(0, 40);
+
+  if (!slug) {
+    return res.status(400).json({ error: 'Channel name is required.' });
+  }
+  const existing = db
+    .prepare("SELECT id FROM channels WHERE name = ? AND type != 'dm'")
+    .get(slug);
+  if (existing) {
+    return res.status(409).json({ error: `Channel #${slug} already exists.` });
+  }
+
+  const id = `ch-${uuid().slice(0, 8)}`;
+  const channelType = type === 'private' ? 'private' : 'public';
+  const createdAt = new Date().toISOString();
+
+  db.prepare(`
+    INSERT INTO channels (id, name, description, type, created_by, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(id, slug, description.trim(), channelType, req.user.id, createdAt);
+
+  const insertMember = db.prepare(
+    'INSERT OR IGNORE INTO channel_members (channel_id, user_id, last_read_at) VALUES (?, ?, ?)'
+  );
+  if (channelType === 'public') {
+    const allUsers = db.prepare('SELECT id FROM users').all();
+    for (const u of allUsers) {
+      insertMember.run(id, u.id, createdAt);
+    }
+  } else {
+    const uniqueMembers = new Set([req.user.id, ...memberIds]);
+    for (const uid of uniqueMembers) {
+      insertMember.run(id, uid, createdAt);
+    }
+  }
+
+  postSystemChannelMessage({
+    channelId: id,
+    userId: req.user.id,
+    content: `Created #${slug}${description ? ` — ${description.trim()}` : ''}`,
+    kind: 'system',
+  });
+
+  const channelForCreator = getChannelsForUser(req.user.id).find((c) => c.id === id);
+  broadcastToChannelMembers(id, 'channel:created', { channelId: id });
+  res.status(201).json({ channel: channelForCreator });
+});
+
+app.post('/api/channels/dm', authMiddleware, (req, res) => {
+  const { targetUserId } = req.body || {};
+  if (!targetUserId) {
+    return res.status(400).json({ error: 'targetUserId is required.' });
+  }
+  const targetUser = db.prepare('SELECT id FROM users WHERE id = ?').get(targetUserId);
+  if (!targetUser) {
+    return res.status(404).json({ error: 'Target user not found.' });
+  }
+
+  // Find existing DM between these two users
+  const existingDms = db.prepare("SELECT id FROM channels WHERE type = 'dm'").all();
+  for (const dm of existingDms) {
+    const members = db
+      .prepare('SELECT user_id FROM channel_members WHERE channel_id = ?')
+      .all(dm.id)
+      .map((m) => m.user_id);
+    if (
+      (targetUserId === req.user.id && members.length === 1 && members[0] === req.user.id) ||
+      (targetUserId !== req.user.id &&
+        members.length === 2 &&
+        members.includes(req.user.id) &&
+        members.includes(targetUserId))
+    ) {
+      const channel = getChannelsForUser(req.user.id).find((c) => c.id === dm.id);
+      return res.json({ channel });
+    }
+  }
+
+  const id = `dm-${uuid().slice(0, 8)}`;
+  const createdAt = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO channels (id, name, description, type, created_by, created_at)
+    VALUES (?, ?, 'Direct message', 'dm', ?, ?)
+  `).run(id, id, req.user.id, createdAt);
+
+  const insertMember = db.prepare(
+    'INSERT OR IGNORE INTO channel_members (channel_id, user_id, last_read_at) VALUES (?, ?, ?)'
+  );
+  insertMember.run(id, req.user.id, createdAt);
+  insertMember.run(id, targetUserId, createdAt);
+
+  io.to(`user:${req.user.id}`).emit('channel:created', { channelId: id });
+  io.to(`user:${targetUserId}`).emit('channel:created', { channelId: id });
+
+  const channel = getChannelsForUser(req.user.id).find((c) => c.id === id);
+  res.status(201).json({ channel });
+});
+
+app.post('/api/channels/:id/read', authMiddleware, (req, res) => {
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO channel_members (channel_id, user_id, last_read_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(channel_id, user_id) DO UPDATE SET last_read_at = excluded.last_read_at
+  `).run(req.params.id, req.user.id, now);
+  res.json({ ok: true, lastReadAt: now });
+});
+
+// ==================== UPLOADS & MESSAGES ====================
+
+app.post('/api/uploads', authMiddleware, upload.array('files', 5), (req, res) => {
+  const files = (req.files || []).map((f) => ({
+    id: uuid(),
+    name: f.originalname,
+    url: `/uploads/${f.filename}`,
+    size: f.size,
+    mimeType: f.mimetype,
+  }));
+  res.status(201).json({ files });
+});
+
+app.get('/api/channels/:id/messages', authMiddleware, (req, res) => {
+  const usersMap = getUsersMap();
+  const rows = db
+    .prepare(
+      'SELECT * FROM messages WHERE channel_id = ? AND parent_id IS NULL ORDER BY created_at ASC LIMIT 200'
+    )
+    .all(req.params.id);
+  const messages = rows.map((r) => enrichMessage(r, usersMap));
+  res.json({ messages });
+});
+
+app.get('/api/messages/:id/thread', authMiddleware, (req, res) => {
+  const usersMap = getUsersMap();
+  const parentRow = db.prepare('SELECT * FROM messages WHERE id = ?').get(req.params.id);
+  if (!parentRow) {
+    return res.status(404).json({ error: 'Message not found' });
+  }
+  const replyRows = db
+    .prepare('SELECT * FROM messages WHERE parent_id = ? ORDER BY created_at ASC')
+    .all(req.params.id);
+
+  res.json({
+    parent: enrichMessage(parentRow, usersMap),
+    replies: replyRows.map((r) => enrichMessage(r, usersMap)),
+  });
+});
+
+app.post('/api/channels/:id/messages', authMiddleware, (req, res) => {
+  const { content = '', parentId = null, attachments = [] } = req.body || {};
+  if (!content.trim() && (!Array.isArray(attachments) || attachments.length === 0)) {
+    return res.status(400).json({ error: 'Message content or attachment is required.' });
+  }
+
+  const channel = db.prepare('SELECT * FROM channels WHERE id = ?').get(req.params.id);
+  if (!channel) {
+    return res.status(404).json({ error: 'Channel not found' });
+  }
+
+  const id = uuid();
+  const createdAt = new Date().toISOString();
+
+  db.prepare(`
+    INSERT INTO messages (id, channel_id, user_id, parent_id, content, kind, metadata, attachments, is_pinned, created_at)
+    VALUES (?, ?, ?, ?, ?, 'text', NULL, ?, 0, ?)
+  `).run(
+    id,
+    req.params.id,
+    req.user.id,
+    parentId || null,
+    content.trim(),
+    JSON.stringify(Array.isArray(attachments) ? attachments : []),
+    createdAt
+  );
+
+  // Mark sender as having read up to now
+  db.prepare(`
+    INSERT INTO channel_members (channel_id, user_id, last_read_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(channel_id, user_id) DO UPDATE SET last_read_at = excluded.last_read_at
+  `).run(req.params.id, req.user.id, createdAt);
+
+  const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(id);
+  const message = enrichMessage(row);
+
+  if (parentId) {
+    const parentRow = db.prepare('SELECT * FROM messages WHERE id = ?').get(parentId);
+    const updatedParent = enrichMessage(parentRow);
+    broadcastToChannelMembers(req.params.id, 'thread:reply', {
+      parentId,
+      reply: message,
+      parent: updatedParent,
+    });
+  } else {
+    broadcastToChannelMembers(req.params.id, 'message:new', message);
+  }
+
+  res.status(201).json({ message });
+});
+
+app.patch('/api/messages/:id', authMiddleware, (req, res) => {
+  const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Message not found' });
+
+  const { content, isPinned } = req.body || {};
+  if (content !== undefined) {
+    if (row.user_id !== req.user.id && req.user.role !== 'Admin') {
+      return res.status(403).json({ error: 'Only the author can edit this message.' });
+    }
+    if (!content.trim()) {
+      return res.status(400).json({ error: 'Message content cannot be empty.' });
+    }
+    db.prepare('UPDATE messages SET content = ?, edited_at = ? WHERE id = ?').run(
+      content.trim(),
+      new Date().toISOString(),
+      req.params.id
+    );
+  }
+
+  if (isPinned !== undefined) {
+    db.prepare('UPDATE messages SET is_pinned = ? WHERE id = ?').run(
+      isPinned ? 1 : 0,
+      req.params.id
+    );
+  }
+
+  const updated = enrichMessage(
+    db.prepare('SELECT * FROM messages WHERE id = ?').get(req.params.id)
+  );
+  broadcastToChannelMembers(row.channel_id, 'message:updated', updated);
+  res.json({ message: updated });
+});
+
+app.delete('/api/messages/:id', authMiddleware, (req, res) => {
+  const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Message not found' });
+  if (row.user_id !== req.user.id && req.user.role !== 'Admin') {
+    return res.status(403).json({ error: 'You cannot delete this message.' });
+  }
+  db.prepare('DELETE FROM messages WHERE id = ?').run(req.params.id);
+  broadcastToChannelMembers(row.channel_id, 'message:deleted', {
+    id: row.id,
+    channelId: row.channel_id,
+    parentId: row.parent_id,
+  });
+  res.json({ ok: true });
+});
+
+app.post('/api/messages/:id/reactions', authMiddleware, (req, res) => {
+  const { emoji } = req.body || {};
+  if (!emoji) return res.status(400).json({ error: 'Emoji is required' });
+  const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Message not found' });
+
+  const existing = db
+    .prepare('SELECT id FROM message_reactions WHERE message_id = ? AND user_id = ? AND emoji = ?')
+    .get(req.params.id, req.user.id, emoji);
+
+  if (existing) {
+    db.prepare('DELETE FROM message_reactions WHERE id = ?').run(existing.id);
+  } else {
+    db.prepare(
+      'INSERT INTO message_reactions (id, message_id, user_id, emoji) VALUES (?, ?, ?, ?)'
+    ).run(uuid(), req.params.id, req.user.id, emoji);
+  }
+
+  const updated = enrichMessage(row);
+  broadcastToChannelMembers(row.channel_id, 'message:updated', updated);
+  res.json({ message: updated });
+});
+
+// ==================== TASKS (KANBAN & SPRINT TRACKER) ====================
+
+app.get('/api/tasks', authMiddleware, (_req, res) => {
+  const usersMap = getUsersMap();
+  const rows = db.prepare('SELECT * FROM tasks ORDER BY position ASC, created_at DESC').all();
+  res.json({ tasks: rows.map((r) => enrichTask(r, usersMap)) });
+});
+
+app.post('/api/tasks', authMiddleware, (req, res) => {
+  const {
+    title,
+    description = '',
+    status = 'todo',
+    priority = 'medium',
+    assigneeId = null,
+    channelId = 'ch-sprint',
+    tags = [],
+    estimateHours = 0,
+    dueDate = null,
+    announce = true,
+  } = req.body || {};
+
+  if (!title?.trim()) {
+    return res.status(400).json({ error: 'Task title is required.' });
+  }
+
+  const id = `t-${uuid().slice(0, 8)}`;
+  const key = nextTaskKey();
+  const now = new Date().toISOString();
+
+  db.prepare(`
+    INSERT INTO tasks (id, key, title, description, status, priority, assignee_id, reporter_id, channel_id, tags, estimate_hours, due_date, position, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+  `).run(
+    id,
+    key,
+    title.trim(),
+    description.trim(),
+    status,
+    priority,
+    assigneeId || null,
+    req.user.id,
+    channelId || 'ch-sprint',
+    JSON.stringify(Array.isArray(tags) ? tags : []),
+    Number(estimateHours) || 0,
+    dueDate || null,
+    now,
+    now
+  );
+
+  const task = enrichTask(db.prepare('SELECT * FROM tasks WHERE id = ?').get(id));
+  io.emit('task:created', task);
+
+  if (announce) {
+    postSystemChannelMessage({
+      channelId: channelId || 'ch-sprint',
+      userId: req.user.id,
+      content: `Created **${task.key}** — ${task.title} (${statusLabel(task.status)})`,
+      kind: 'task_update',
+      metadata: { taskId: task.id, taskKey: task.key, status: task.status, priority: task.priority },
+    });
+  }
+
+  res.status(201).json({ task });
+});
+
+app.patch('/api/tasks/:id', authMiddleware, (req, res) => {
+  const existing = db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id);
+  if (!existing) return res.status(404).json({ error: 'Task not found' });
+
+  const {
+    title,
+    description,
+    status,
+    priority,
+    assigneeId,
+    channelId,
+    tags,
+    estimateHours,
+    dueDate,
+    position,
+  } = req.body || {};
+
+  const nextStatus = status !== undefined ? status : existing.status;
+  const nextPriority = priority !== undefined ? priority : existing.priority;
+  const nextChannelId = channelId !== undefined ? channelId : existing.channel_id;
+  const now = new Date().toISOString();
+
+  db.prepare(`
+    UPDATE tasks
+    SET title = ?, description = ?, status = ?, priority = ?, assignee_id = ?, channel_id = ?, tags = ?, estimate_hours = ?, due_date = ?, position = ?, updated_at = ?
+    WHERE id = ?
+  `).run(
+    title !== undefined ? title.trim() : existing.title,
+    description !== undefined ? description.trim() : existing.description,
+    nextStatus,
+    nextPriority,
+    assigneeId !== undefined ? assigneeId : existing.assignee_id,
+    nextChannelId,
+    tags !== undefined ? JSON.stringify(tags) : existing.tags,
+    estimateHours !== undefined ? Number(estimateHours) || 0 : existing.estimate_hours,
+    dueDate !== undefined ? dueDate : existing.due_date,
+    position !== undefined ? position : existing.position,
+    now,
+    req.params.id
+  );
+
+  const task = enrichTask(db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id));
+  io.emit('task:updated', task);
+
+  // Broadcast status transition to linked channel or #sprint-tracker
+  if (status && status !== existing.status) {
+    const targetChannel = task.channelId || 'ch-sprint';
+    postSystemChannelMessage({
+      channelId: targetChannel,
+      userId: req.user.id,
+      content: `Moved **${task.key}** — ${task.title} to **${statusLabel(task.status)}**`,
+      kind: 'task_update',
+      metadata: { taskId: task.id, taskKey: task.key, status: task.status, priority: task.priority },
+    });
+  }
+
+  res.json({ task });
+});
+
+app.delete('/api/tasks/:id', authMiddleware, (req, res) => {
+  const existing = db.prepare('SELECT id FROM tasks WHERE id = ?').get(req.params.id);
+  if (!existing) return res.status(404).json({ error: 'Task not found' });
+  db.prepare('DELETE FROM tasks WHERE id = ?').run(req.params.id);
+  io.emit('task:deleted', { id: req.params.id });
+  res.json({ ok: true });
+});
+
+// ==================== ATTENDANCE & DAILY STANDUPS ====================
+
+app.get('/api/attendance', authMiddleware, (_req, res) => {
+  const usersMap = getUsersMap();
+  const rows = db
+    .prepare('SELECT * FROM attendance_sessions ORDER BY clock_in DESC LIMIT 60')
+    .all();
+
+  const sessions = rows.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    user: usersMap.get(r.user_id) || null,
+    clockIn: r.clock_in,
+    clockOut: r.clock_out,
+    note: r.note,
+    date: r.date,
+  }));
+
+  res.json({ sessions });
+});
+
+app.post('/api/attendance/clock-in', authMiddleware, (req, res) => {
+  const active = db
+    .prepare('SELECT * FROM attendance_sessions WHERE user_id = ? AND clock_out IS NULL')
+    .get(req.user.id);
+
+  if (active) {
+    return res.status(400).json({ error: 'You are already clocked in.' });
+  }
+
+  const id = `att-${uuid().slice(0, 8)}`;
+  const now = new Date().toISOString();
+  const date = now.slice(0, 10);
+  const note = (req.body?.note || '').trim();
+
+  db.prepare(`
+    INSERT INTO attendance_sessions (id, user_id, clock_in, clock_out, note, date)
+    VALUES (?, ?, ?, NULL, ?, ?)
+  `).run(id, req.user.id, now, note, date);
+
+  db.prepare("UPDATE users SET presence = 'online' WHERE id = ?").run(req.user.id);
+  const updatedUser = sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id));
+
+  io.emit('user:updated', updatedUser);
+  io.emit('attendance:updated', { userId: req.user.id });
+
+  res.status(201).json({
+    session: { id, userId: req.user.id, user: updatedUser, clockIn: now, clockOut: null, note, date },
+  });
+});
+
+app.post('/api/attendance/clock-out', authMiddleware, (req, res) => {
+  const active = db
+    .prepare('SELECT * FROM attendance_sessions WHERE user_id = ? AND clock_out IS NULL')
+    .get(req.user.id);
+
+  if (!active) {
+    return res.status(400).json({ error: 'No active shift found.' });
+  }
+
+  const now = new Date().toISOString();
+  db.prepare('UPDATE attendance_sessions SET clock_out = ? WHERE id = ?').run(now, active.id);
+  db.prepare("UPDATE users SET presence = 'away' WHERE id = ?").run(req.user.id);
+  const updatedUser = sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id));
+
+  io.emit('user:updated', updatedUser);
+  io.emit('attendance:updated', { userId: req.user.id });
+
+  res.json({ ok: true, clockOut: now });
+});
+
+app.get('/api/standups', authMiddleware, (req, res) => {
+  const usersMap = getUsersMap();
+  const { date } = req.query;
+  const rows = date
+    ? db.prepare('SELECT * FROM standups WHERE date = ? ORDER BY created_at DESC').all(date)
+    : db.prepare('SELECT * FROM standups ORDER BY created_at DESC LIMIT 40').all();
+
+  const standups = rows.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    user: usersMap.get(r.user_id) || null,
+    date: r.date,
+    mood: r.mood,
+    yesterday: r.yesterday,
+    today: r.today,
+    blockers: r.blockers,
+    createdAt: r.created_at,
+  }));
+
+  res.json({ standups });
+});
+
+app.post('/api/standups', authMiddleware, (req, res) => {
+  const { mood = 'focused', yesterday = '', today = '', blockers = '', postToChannel = true } =
+    req.body || {};
+
+  if (!yesterday.trim() || !today.trim()) {
+    return res
+      .status(400)
+      .json({ error: 'Please fill in both what you completed and your plan for today.' });
+  }
+
+  const id = `st-${uuid().slice(0, 8)}`;
+  const now = new Date().toISOString();
+  const date = now.slice(0, 10);
+
+  db.prepare(`
+    INSERT INTO standups (id, user_id, date, mood, yesterday, today, blockers, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(id, req.user.id, date, mood, yesterday.trim(), today.trim(), blockers.trim(), now);
+
+  const standup = {
+    id,
+    userId: req.user.id,
+    user: req.user,
+    date,
+    mood,
+    yesterday: yesterday.trim(),
+    today: today.trim(),
+    blockers: blockers.trim(),
+    createdAt: now,
+  };
+
+  io.emit('standup:created', standup);
+
+  if (postToChannel) {
+    const moodLabels = {
+      energized: '⚡ Energized',
+      focused: '🎯 Focused',
+      steady: '🙂 Steady',
+      stretched: '😅 Stretched',
+      blocked: '🚧 Blocked',
+    };
+    postSystemChannelMessage({
+      channelId: 'ch-standups',
+      userId: req.user.id,
+      content: `Posted daily check-in (${moodLabels[mood] || mood})`,
+      kind: 'standup',
+      metadata: {
+        mood,
+        yesterday: standup.yesterday,
+        today: standup.today,
+        blockers: standup.blockers,
+      },
+    });
+  }
+
+  res.status(201).json({ standup });
+});
+
+// ==================== TIME TRACKING & WORKLOAD ====================
+
+app.get('/api/time-entries', authMiddleware, (_req, res) => {
+  const usersMap = getUsersMap();
+  const tasksRows = db.prepare('SELECT id, key, title, status, priority FROM tasks').all();
+  const tasksMap = new Map(tasksRows.map((t) => [t.id, t]));
+
+  const rows = db.prepare('SELECT * FROM time_entries ORDER BY started_at DESC LIMIT 120').all();
+  const entries = rows.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    user: usersMap.get(r.user_id) || null,
+    taskId: r.task_id,
+    task: r.task_id ? tasksMap.get(r.task_id) || null : null,
+    description: r.description,
+    startedAt: r.started_at,
+    endedAt: r.ended_at,
+    durationSeconds: r.duration_seconds,
+    billable: Boolean(r.billable),
+    createdAt: r.created_at,
+  }));
+
+  res.json({ entries });
+});
+
+app.post('/api/time-entries/start', authMiddleware, (req, res) => {
+  const { taskId = null, description = '', billable = true } = req.body || {};
+  const now = new Date();
+  const nowIso = now.toISOString();
+
+  // Auto-stop any currently running timer for this user
+  const running = db
+    .prepare('SELECT * FROM time_entries WHERE user_id = ? AND ended_at IS NULL')
+    .all(req.user.id);
+  for (const r of running) {
+    const dur = Math.max(1, Math.floor((now.getTime() - new Date(r.started_at).getTime()) / 1000));
+    db.prepare('UPDATE time_entries SET ended_at = ?, duration_seconds = ? WHERE id = ?').run(
+      nowIso,
+      dur,
+      r.id
+    );
+  }
+
+  let finalDesc = description.trim();
+  if (!finalDesc && taskId) {
+    const task = db.prepare('SELECT key, title FROM tasks WHERE id = ?').get(taskId);
+    if (task) finalDesc = `${task.key}: ${task.title}`;
+  }
+  if (!finalDesc) {
+    finalDesc = 'Focused work session';
+  }
+
+  const id = `te-${uuid().slice(0, 8)}`;
+  db.prepare(`
+    INSERT INTO time_entries (id, user_id, task_id, description, started_at, ended_at, duration_seconds, billable, created_at)
+    VALUES (?, ?, ?, ?, ?, NULL, 0, ?, ?)
+  `).run(id, req.user.id, taskId || null, finalDesc, nowIso, billable ? 1 : 0, nowIso);
+
+  io.emit('time:updated', { userId: req.user.id });
+  res.status(201).json({ id, startedAt: nowIso });
+});
+
+app.post('/api/time-entries/:id/stop', authMiddleware, (req, res) => {
+  const entry = db.prepare('SELECT * FROM time_entries WHERE id = ?').get(req.params.id);
+  if (!entry) return res.status(404).json({ error: 'Time entry not found' });
+  if (entry.user_id !== req.user.id && req.user.role !== 'Admin') {
+    return res.status(403).json({ error: 'Cannot stop another user’s timer' });
+  }
+  if (entry.ended_at) {
+    return res.json({ ok: true, durationSeconds: entry.duration_seconds });
+  }
+
+  const now = new Date();
+  const dur = Math.max(1, Math.floor((now.getTime() - new Date(entry.started_at).getTime()) / 1000));
+  db.prepare('UPDATE time_entries SET ended_at = ?, duration_seconds = ? WHERE id = ?').run(
+    now.toISOString(),
+    dur,
+    entry.id
+  );
+
+  io.emit('time:updated', { userId: entry.user_id });
+  res.json({ ok: true, durationSeconds: dur });
+});
+
+app.post('/api/time-entries', authMiddleware, (req, res) => {
+  const { taskId = null, description = '', durationMinutes = 30, billable = true } = req.body || {};
+  const mins = Number(durationMinutes);
+  if (!description.trim() || !Number.isFinite(mins) || mins <= 0) {
+    return res.status(400).json({ error: 'Description and positive duration are required.' });
+  }
+  const now = Date.now();
+  const durSeconds = Math.round(mins * 60);
+  const startedAt = new Date(now - durSeconds * 1000).toISOString();
+  const endedAt = new Date(now).toISOString();
+  const id = `te-${uuid().slice(0, 8)}`;
+
+  db.prepare(`
+    INSERT INTO time_entries (id, user_id, task_id, description, started_at, ended_at, duration_seconds, billable, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id,
+    req.user.id,
+    taskId || null,
+    description.trim(),
+    startedAt,
+    endedAt,
+    durSeconds,
+    billable ? 1 : 0,
+    endedAt
+  );
+
+  io.emit('time:updated', { userId: req.user.id });
+  res.status(201).json({ id });
+});
+
+app.delete('/api/time-entries/:id', authMiddleware, (req, res) => {
+  const entry = db.prepare('SELECT * FROM time_entries WHERE id = ?').get(req.params.id);
+  if (!entry) return res.status(404).json({ error: 'Time entry not found' });
+  if (entry.user_id !== req.user.id && req.user.role !== 'Admin') {
+    return res.status(403).json({ error: 'Cannot delete another user’s entry' });
+  }
+  db.prepare('DELETE FROM time_entries WHERE id = ?').run(req.params.id);
+  io.emit('time:updated', { userId: entry.user_id });
+  res.json({ ok: true });
+});
+
+// ==================== GLOBAL SEARCH ====================
+
+app.get('/api/search', authMiddleware, (req, res) => {
+  const q = String(req.query.q || '').trim();
+  if (!q) {
+    return res.json({ channels: [], messages: [], tasks: [], users: [] });
+  }
+  const like = `%${q}%`;
+  const usersMap = getUsersMap();
+
+  const channels = getChannelsForUser(req.user.id).filter(
+    (c) =>
+      c.displayName.toLowerCase().includes(q.toLowerCase()) ||
+      c.description.toLowerCase().includes(q.toLowerCase())
+  );
+
+  const visibleChannelIds = new Set(getChannelsForUser(req.user.id).map((c) => c.id));
+  const messageRows = db
+    .prepare('SELECT * FROM messages WHERE content LIKE ? ORDER BY created_at DESC LIMIT 25')
+    .all(like)
+    .filter((m) => visibleChannelIds.has(m.channel_id));
+
+  const taskRows = db
+    .prepare(
+      'SELECT * FROM tasks WHERE title LIKE ? OR description LIKE ? OR key LIKE ? ORDER BY updated_at DESC LIMIT 15'
+    )
+    .all(like, like, like);
+
+  const userRows = db
+    .prepare('SELECT * FROM users WHERE name LIKE ? OR email LIKE ? OR title LIKE ? LIMIT 15')
+    .all(like, like, like);
+
+  res.json({
+    channels,
+    messages: messageRows.map((m) => enrichMessage(m, usersMap)),
+    tasks: taskRows.map((t) => enrichTask(t, usersMap)),
+    users: userRows.map(sanitizeUser),
+  });
+});
+
+// Serve built client in production if present
+const clientDist = path.resolve(__dirname, '../../client/dist');
+if (fs.existsSync(clientDist)) {
+  app.use(express.static(clientDist));
+  app.get('/{*splat}', (_req, res) => {
+    res.sendFile(path.join(clientDist, 'index.html'));
+  });
+}
+
+const PORT = Number(process.env.PORT) || 4000;
+server.listen(PORT, () => {
+  console.log(`DynoMoves Team Tracker API & Socket.IO listening on http://localhost:${PORT}`);
+});

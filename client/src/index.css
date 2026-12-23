@@ -1,0 +1,114 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-canvas: #ffffff;
+  --bg-sidebar: #f6f7fb;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f1f3f9;
+  --bg-hover: #eaeef7;
+  --border-subtle: rgba(15, 23, 42, 0.09);
+  --border-strong: rgba(15, 23, 42, 0.16);
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --accent: #5b5ef4;
+  --accent-soft: rgba(91, 94, 244, 0.11);
+}
+
+.dark {
+  --bg-canvas: #0b0d12;
+  --bg-sidebar: #10131b;
+  --bg-surface: #151924;
+  --bg-subtle: #1a1f2d;
+  --bg-hover: #212738;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+  --accent: #6366f1;
+  --accent-soft: rgba(99, 102, 241, 0.16);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom sleek scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.25);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.45);
+}
+
+/* Surface utility helpers */
+.surface-canvas {
+  background-color: var(--bg-canvas);
+}
+
+.surface-sidebar {
+  background-color: var(--bg-sidebar);
+}
+
+.surface-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.surface-subtle {
+  background-color: var(--bg-subtle);
+}
+
+.border-hairline {
+  border-color: var(--border-subtle);
+}
+
+.border-strong {
+  border-color: var(--border-strong);
+}
+
+.text-ink {
+  color: var(--text-primary);
+}
+
+.text-ink-2 {
+  color: var(--text-secondary);
+}
+
+.text-ink-3 {
+  color: var(--text-muted);
+}
+
+.hover-surface:hover {
+  background-color: var(--bg-hover);
+}

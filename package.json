@@ -1,0 +1,20 @@
+{
+  "name": "dynomoves-team-tracker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "DynoMoves Team Tracker - Real-time Slack-style workspace with Task Board, Check-ins & Time Tracking",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "dev": "concurrently -n server,client -c cyan,magenta \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
+    "dev:server": "npm --prefix server run dev",
+    "dev:client": "npm --prefix client run dev",
+    "build": "npm --prefix client run build",
+    "start": "npm --prefix server start",
+    "install:all": "npm install && npm --prefix server install && npm --prefix client install"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}
