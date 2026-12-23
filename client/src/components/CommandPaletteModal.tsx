@@ -79,7 +79,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             autoFocus
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Search channels, messages, tasks (DYN-102), or teammates..."
+            placeholder="Search channels, messages, tasks, or teammates..."
             className="flex-1 bg-transparent text-sm outline-none placeholder:text-ink-3"
           />
           <button

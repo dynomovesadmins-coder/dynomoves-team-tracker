@@ -9,6 +9,16 @@ export function getUsersMap() {
   return map;
 }
 
+export function canAccessChannel(channelId, userId) {
+  const ch = db.prepare('SELECT id, type FROM channels WHERE id = ?').get(channelId);
+  if (!ch) return false;
+  if (ch.type === 'public') return true;
+  const member = db
+    .prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?')
+    .get(channelId, userId);
+  return Boolean(member);
+}
+
 export function enrichMessage(row, usersMap = getUsersMap()) {
   if (!row) return null;
   const reactionsRows = db
@@ -171,7 +181,7 @@ export function enrichTask(row, usersMap = getUsersMap()) {
 
 export function nextTaskKey() {
   const rows = db.prepare('SELECT key FROM tasks').all();
-  let maxNum = 100;
+  let maxNum = 0;
   for (const r of rows) {
     const match = /^DYN-(\d+)$/.exec(r.key);
     if (match) {

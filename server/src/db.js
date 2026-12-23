@@ -28,12 +28,25 @@ export const db = new DatabaseSync(dbPath);
 db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA foreign_keys = ON;');
 
+export function normalizePhone(raw) {
+  const str = String(raw || '').trim();
+  const hasPlus = str.startsWith('+');
+  const digits = str.replace(/\D/g, '');
+  if (!digits) return '';
+  return hasPlus ? `+${digits}` : digits;
+}
+
+export function isValidPhone(normalized) {
+  const digits = normalized.replace(/\D/g, '');
+  return digits.length >= 7 && digits.length <= 15;
+}
+
 export function initSchema() {
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
-      email TEXT UNIQUE NOT NULL,
+      phone TEXT UNIQUE NOT NULL,
       password_hash TEXT NOT NULL,
       role TEXT NOT NULL DEFAULT 'Member',
       title TEXT NOT NULL DEFAULT 'Team Member',
@@ -157,7 +170,7 @@ export function sanitizeUser(row) {
   return {
     id: row.id,
     name: row.name,
-    email: row.email,
+    phone: row.phone,
     role: row.role,
     title: row.title,
     avatarColor: row.avatar_color,

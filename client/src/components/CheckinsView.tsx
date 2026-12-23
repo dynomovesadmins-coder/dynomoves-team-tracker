@@ -44,7 +44,7 @@ export const CheckinsView: React.FC<CheckinsViewProps> = ({
   onSubmitStandup,
 }) => {
   const [tick, setTick] = useState(Date.now());
-  const [shiftNote, setShiftNote] = useState('Remote — Focused sprint');
+  const [shiftNote, setShiftNote] = useState('');
   const [clockBusy, setClockBusy] = useState(false);
 
   const [mood, setMood] = useState<StandupMood>('focused');
@@ -356,7 +356,11 @@ export const CheckinsView: React.FC<CheckinsViewProps> = ({
             </div>
 
             <div className="space-y-3.5">
-              {standups.map((st) => {
+              {standups.length === 0 ? (
+                <div className="py-10 text-center text-xs text-ink-3">
+                  No daily check-ins posted yet. Submit the first update using the form on the left.
+                </div>
+              ) : standups.map((st) => {
                 const moodObj = MOODS.find((m) => m.id === st.mood) || MOODS[1];
                 return (
                   <div key={st.id} className="p-4 rounded-xl surface-subtle space-y-2.5">

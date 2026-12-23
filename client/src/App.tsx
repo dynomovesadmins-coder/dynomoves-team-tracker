@@ -617,6 +617,22 @@ export function App() {
             timeEntries={timeEntries}
             currentUser={currentUser}
             onStartDm={handleStartDm}
+            onAddMember={async (payload) => {
+              await apiRequest('/api/users', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+              });
+              await refreshUsers();
+              showToast(`Added ${payload.name} to DynoMoves`);
+            }}
+            onUpdateRole={async (userId, role) => {
+              await apiRequest(`/api/users/${userId}/role`, {
+                method: 'PATCH',
+                body: JSON.stringify({ role }),
+              });
+              await refreshUsers();
+              showToast('Member role updated');
+            }}
           />
         )}
       </main>

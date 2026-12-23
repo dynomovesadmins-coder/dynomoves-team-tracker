@@ -353,7 +353,11 @@ export const TimeTrackerView: React.FC<TimeTrackerViewProps> = ({
             </div>
 
             <div className="divide-y divide-[var(--border-subtle)]">
-              {entries.map((entry) => {
+              {entries.length === 0 ? (
+                <div className="py-10 text-center text-xs text-ink-3">
+                  No time entries logged yet. Start the live timer above or add a manual entry.
+                </div>
+              ) : entries.map((entry) => {
                 const isRunning = !entry.endedAt;
                 const dur = isRunning
                   ? Math.max(0, Math.floor((tick - new Date(entry.startedAt).getTime()) / 1000))

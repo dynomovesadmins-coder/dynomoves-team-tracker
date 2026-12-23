@@ -261,11 +261,11 @@ interface StatusModalProps {
 }
 
 const STATUS_PRESETS = [
-  { emoji: '🚀', text: 'Shipping Sprint 14' },
+  { emoji: '🚀', text: 'On active tasks' },
   { emoji: '🎧', text: 'In deep focus' },
   { emoji: '📅', text: 'In a meeting' },
-  { emoji: '☕', text: 'Grabbing coffee' },
-  { emoji: '🏡', text: 'Working remotely' },
+  { emoji: '🚗', text: 'On the field' },
+  { emoji: '☕', text: 'On a break' },
 ];
 
 export const StatusModal: React.FC<StatusModalProps> = ({ open, user, onClose, onSave }) => {

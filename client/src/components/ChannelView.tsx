@@ -196,7 +196,7 @@ export const ChannelView: React.FC<ChannelViewProps> = ({
             <p className="text-xs text-ink-3 mt-1.5 leading-relaxed">
               {showPinnedOnly
                 ? 'Hover any message and click the pin icon to keep key updates easy to find.'
-                : channel.description || 'Send a message, drop a file, or mention a task key like DYN-102.'}
+                : channel.description || 'Send a message, attach a file, or reference a task key.'}
             </p>
           </div>
         ) : (
@@ -296,7 +296,7 @@ export const ChannelView: React.FC<ChannelViewProps> = ({
             placeholder={
               channel.type === 'dm'
                 ? `Message ${channel.displayName}...`
-                : `Message #${channel.displayName} (supports **bold**, \`code\`, DYN-102)`
+                : `Message #${channel.displayName}...`
             }
             className="w-full px-4 pt-3 pb-1.5 bg-transparent text-sm outline-none resize-none placeholder:text-ink-3"
           />

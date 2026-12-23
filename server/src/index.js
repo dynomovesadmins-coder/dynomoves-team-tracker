@@ -9,10 +9,11 @@ import multer from 'multer';
 import { v4 as uuid } from 'uuid';
 import { Server } from 'socket.io';
 
-import { db, initSchema, sanitizeUser, uploadsDir } from './db.js';
+import { db, initSchema, isValidPhone, normalizePhone, sanitizeUser, uploadsDir } from './db.js';
 import { authMiddleware, signToken, verifyToken } from './auth.js';
-import { seedDatabase, pickAvatarColor, getInitials } from './seed.js';
+import { bootstrapWorkspace, pickAvatarColor, getInitials } from './seed.js';
 import {
+  canAccessChannel,
   enrichMessage,
   enrichTask,
   getChannelsForUser,
@@ -25,26 +26,85 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 initSchema();
-seedDatabase();
+bootstrapWorkspace();
 
 const app = express();
+app.set('trust proxy', 1);
+
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: {
-    origin: '*',
+    origin: process.env.CORS_ORIGIN || true,
     methods: ['GET', 'POST', 'PATCH', 'DELETE'],
   },
 });
 
-app.use(cors());
-app.use(express.json({ limit: '5mb' }));
-app.use('/uploads', express.static(uploadsDir));
+// Production security headers
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
 
-// Multer config for real file uploads
+app.use(cors({ origin: process.env.CORS_ORIGIN || true }));
+app.use(express.json({ limit: '2mb' }));
+
+// Serve uploaded files safely (never execute active content)
+app.use(
+  '/uploads',
+  (_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; media-src 'self'; sandbox");
+    next();
+  },
+  express.static(uploadsDir)
+);
+
+// Simple in-memory rate limiter for auth routes
+const authAttempts = new Map();
+function authRateLimit(req, res, next) {
+  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  const now = Date.now();
+  const windowMs = 15 * 60 * 1000;
+  const maxAttempts = 20;
+
+  const entry = authAttempts.get(ip);
+  if (!entry || now - entry.windowStart > windowMs) {
+    authAttempts.set(ip, { count: 1, windowStart: now });
+    return next();
+  }
+  entry.count += 1;
+  if (entry.count > maxAttempts) {
+    return res
+      .status(429)
+      .json({ error: 'Too many authentication attempts. Please try again in a few minutes.' });
+  }
+  next();
+}
+
+// Multer config with safe file filtering
+const BLOCKED_EXTENSIONS = new Set([
+  '.html',
+  '.htm',
+  '.svg',
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.exe',
+  '.bat',
+  '.cmd',
+  '.sh',
+  '.ps1',
+  '.php',
+  '.jsp',
+]);
+
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, uploadsDir),
   filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname || '');
+    const ext = path.extname(file.originalname || '').toLowerCase();
     const safeBase = path
       .basename(file.originalname || 'file', ext)
       .replace(/[^a-zA-Z0-9_-]/g, '_')
@@ -55,7 +115,14 @@ const storage = multer.diskStorage({
 
 const upload = multer({
   storage,
-  limits: { fileSize: 10 * 1024 * 1024, files: 5 },
+  limits: { fileSize: 15 * 1024 * 1024, files: 5 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (BLOCKED_EXTENSIONS.has(ext)) {
+      return cb(new Error(`File type ${ext} is not permitted for security reasons.`));
+    }
+    cb(null, true);
+  },
 });
 
 // Track active socket connections per user
@@ -85,7 +152,15 @@ function postSystemChannelMessage({ channelId, userId, content, kind = 'text', m
   db.prepare(`
     INSERT INTO messages (id, channel_id, user_id, parent_id, content, kind, metadata, attachments, is_pinned, created_at)
     VALUES (?, ?, ?, NULL, ?, ?, ?, '[]', 0, ?)
-  `).run(id, channelId, userId, content, kind, metadata ? JSON.stringify(metadata) : null, createdAt);
+  `).run(
+    id,
+    channelId,
+    userId,
+    content,
+    kind,
+    metadata ? JSON.stringify(metadata) : null,
+    createdAt
+  );
 
   const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(id);
   const enriched = enrichMessage(row);
@@ -115,7 +190,6 @@ io.on('connection', (socket) => {
   }
   userSockets.get(uid).add(socket.id);
 
-  // Set user online if currently offline
   const current = db.prepare('SELECT presence FROM users WHERE id = ?').get(uid);
   if (current && current.presence === 'offline') {
     db.prepare('UPDATE users SET presence = ? WHERE id = ?').run('online', uid);
@@ -124,8 +198,8 @@ io.on('connection', (socket) => {
   }
 
   socket.on('typing:start', ({ channelId }) => {
-    if (!channelId) return;
-    socket.broadcast.emit('typing:update', {
+    if (!channelId || !canAccessChannel(channelId, uid)) return;
+    broadcastToChannelMembers(channelId, 'typing:update', {
       channelId,
       userId: uid,
       userName: socket.userName,
@@ -134,8 +208,8 @@ io.on('connection', (socket) => {
   });
 
   socket.on('typing:stop', ({ channelId }) => {
-    if (!channelId) return;
-    socket.broadcast.emit('typing:update', {
+    if (!channelId || !canAccessChannel(channelId, uid)) return;
+    broadcastToChannelMembers(channelId, 'typing:update', {
       channelId,
       userId: uid,
       userName: socket.userName,
@@ -149,7 +223,6 @@ io.on('connection', (socket) => {
       set.delete(socket.id);
       if (set.size === 0) {
         userSockets.delete(uid);
-        // Only mark offline if they have no other sockets
         db.prepare('UPDATE users SET presence = ? WHERE id = ?').run('offline', uid);
         const updated = sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(uid));
         if (updated) io.emit('user:updated', updated);
@@ -158,59 +231,55 @@ io.on('connection', (socket) => {
   });
 });
 
-// ==================== AUTH ROUTES ====================
+// ==================== HEALTH & AUTH ROUTES ====================
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, service: 'dynomoves-team-tracker', time: new Date().toISOString() });
 });
 
-app.get('/api/auth/demo-accounts', (_req, res) => {
-  const rows = db
-    .prepare(
-      'SELECT id, name, email, role, title, avatar_color, avatar_initials FROM users ORDER BY created_at ASC LIMIT 5'
-    )
-    .all();
-  res.json({
-    accounts: rows.map((r) => ({
-      id: r.id,
-      name: r.name,
-      email: r.email,
-      role: r.role,
-      title: r.title,
-      avatarColor: r.avatar_color,
-      avatarInitials: r.avatar_initials,
-    })),
-  });
+app.get('/api/auth/status', (_req, res) => {
+  const row = db.prepare('SELECT COUNT(*) as count FROM users').get();
+  res.json({ initialized: row.count > 0 });
 });
 
-app.post('/api/auth/register', (req, res) => {
-  const { name, email, password, title } = req.body || {};
-  if (!name?.trim() || !email?.trim() || !password || password.length < 6) {
-    return res
-      .status(400)
-      .json({ error: 'Name, valid email, and a password of at least 6 characters are required.' });
+app.post('/api/auth/register', authRateLimit, (req, res) => {
+  const { name, phone, password, title } = req.body || {};
+  const normalizedPhone = normalizePhone(phone);
+
+  if (!name?.trim() || name.trim().length < 2) {
+    return res.status(400).json({ error: 'Full name is required (at least 2 characters).' });
   }
-  const normalizedEmail = email.trim().toLowerCase();
-  const exists = db.prepare('SELECT id FROM users WHERE email = ?').get(normalizedEmail);
+  if (!isValidPhone(normalizedPhone)) {
+    return res.status(400).json({ error: 'Please enter a valid phone number (7–15 digits).' });
+  }
+  if (!password || String(password).length < 8) {
+    return res.status(400).json({ error: 'Password must be at least 8 characters long.' });
+  }
+
+  const exists = db.prepare('SELECT id FROM users WHERE phone = ?').get(normalizedPhone);
   if (exists) {
-    return res.status(409).json({ error: 'An account with this email already exists.' });
+    return res.status(409).json({ error: 'An account with this phone number already exists.' });
   }
+
+  const userCount = db.prepare('SELECT COUNT(*) as count FROM users').get().count;
+  const assignedRole = userCount === 0 ? 'Admin' : 'Member';
 
   const id = `u-${uuid().slice(0, 8)}`;
   const createdAt = new Date().toISOString();
-  const hash = bcrypt.hashSync(password, 10);
-  const avatarColor = pickAvatarColor(normalizedEmail);
+  const hash = bcrypt.hashSync(String(password), 12);
+  const avatarColor = pickAvatarColor(normalizedPhone);
   const avatarInitials = getInitials(name);
 
   db.prepare(`
-    INSERT INTO users (id, name, email, password_hash, role, title, avatar_color, avatar_initials, presence, status_emoji, status_text, created_at)
-    VALUES (?, ?, ?, ?, 'Member', ?, ?, ?, 'online', '👋', 'New to DynoMoves', ?)
+    INSERT INTO users (id, name, phone, password_hash, role, title, avatar_color, avatar_initials, presence, status_emoji, status_text, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'online', '', '', ?)
   `).run(
     id,
     name.trim(),
-    normalizedEmail,
+    normalizedPhone,
     hash,
-    title?.trim() || 'Team Member',
+    assignedRole,
+    title?.trim() || (assignedRole === 'Admin' ? 'Workspace Admin' : 'Team Member'),
     avatarColor,
     avatarInitials,
     createdAt
@@ -229,26 +298,27 @@ app.post('/api/auth/register', (req, res) => {
   const token = signToken(id);
   io.emit('user:joined', user);
 
-  // Welcome message in #general
   postSystemChannelMessage({
     channelId: 'ch-general',
     userId: id,
-    content: `Joined **DynoMoves Team Tracker** as *${user.title}*! Welcome aboard, ${user.name} 🎉`,
+    content: `Joined the workspace as *${user.title}*.`,
     kind: 'system',
   });
 
   res.status(201).json({ token, user });
 });
 
-app.post('/api/auth/login', (req, res) => {
-  const { email, password } = req.body || {};
-  if (!email?.trim() || !password) {
-    return res.status(400).json({ error: 'Email and password are required.' });
+app.post('/api/auth/login', authRateLimit, (req, res) => {
+  const { phone, password } = req.body || {};
+  const normalizedPhone = normalizePhone(phone);
+
+  if (!normalizedPhone || !password) {
+    return res.status(400).json({ error: 'Phone number and password are required.' });
   }
-  const normalizedEmail = email.trim().toLowerCase();
-  const row = db.prepare('SELECT * FROM users WHERE email = ?').get(normalizedEmail);
-  if (!row || !bcrypt.compareSync(password, row.password_hash)) {
-    return res.status(401).json({ error: 'Invalid email or password.' });
+
+  const row = db.prepare('SELECT * FROM users WHERE phone = ?').get(normalizedPhone);
+  if (!row || !bcrypt.compareSync(String(password), row.password_hash)) {
+    return res.status(401).json({ error: 'Invalid phone number or password.' });
   }
 
   db.prepare("UPDATE users SET presence = 'online' WHERE id = ?").run(row.id);
@@ -263,11 +333,64 @@ app.get('/api/auth/me', authMiddleware, (req, res) => {
   res.json({ user: req.user });
 });
 
-// ==================== USERS ROUTES ====================
+// ==================== USERS & ADMIN TEAM MANAGEMENT ====================
 
 app.get('/api/users', authMiddleware, (_req, res) => {
   const rows = db.prepare('SELECT * FROM users ORDER BY name ASC').all();
   res.json({ users: rows.map(sanitizeUser) });
+});
+
+// Admin: directly create a team member with phone + password
+app.post('/api/users', authMiddleware, (req, res) => {
+  if (req.user.role !== 'Admin') {
+    return res.status(403).json({ error: 'Only workspace admins can add team members.' });
+  }
+  const { name, phone, password, title = 'Team Member', role = 'Member' } = req.body || {};
+  const normalizedPhone = normalizePhone(phone);
+  const allowedRoles = ['Admin', 'Lead', 'Member'];
+
+  if (!name?.trim() || !isValidPhone(normalizedPhone) || !password || String(password).length < 8) {
+    return res
+      .status(400)
+      .json({ error: 'Valid name, phone number, and password (min 8 chars) are required.' });
+  }
+
+  const exists = db.prepare('SELECT id FROM users WHERE phone = ?').get(normalizedPhone);
+  if (exists) {
+    return res.status(409).json({ error: 'A member with this phone number already exists.' });
+  }
+
+  const id = `u-${uuid().slice(0, 8)}`;
+  const createdAt = new Date().toISOString();
+  const hash = bcrypt.hashSync(String(password), 12);
+  const finalRole = allowedRoles.includes(role) ? role : 'Member';
+
+  db.prepare(`
+    INSERT INTO users (id, name, phone, password_hash, role, title, avatar_color, avatar_initials, presence, status_emoji, status_text, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'offline', '', '', ?)
+  `).run(
+    id,
+    name.trim(),
+    normalizedPhone,
+    hash,
+    finalRole,
+    title.trim() || 'Team Member',
+    pickAvatarColor(normalizedPhone),
+    getInitials(name),
+    createdAt
+  );
+
+  const publicChannels = db.prepare("SELECT id FROM channels WHERE type = 'public'").all();
+  const addMember = db.prepare(
+    'INSERT OR IGNORE INTO channel_members (channel_id, user_id, last_read_at) VALUES (?, ?, ?)'
+  );
+  for (const ch of publicChannels) {
+    addMember.run(ch.id, id, createdAt);
+  }
+
+  const user = sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(id));
+  io.emit('user:joined', user);
+  res.status(201).json({ user });
 });
 
 app.patch('/api/users/me', authMiddleware, (req, res) => {
@@ -289,6 +412,24 @@ app.patch('/api/users/me', authMiddleware, (req, res) => {
   `).run(nextName, nextTitle, nextInitials, nextPresence, nextEmoji, nextStatusText, req.user.id);
 
   const updated = sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id));
+  io.emit('user:updated', updated);
+  res.json({ user: updated });
+});
+
+// Admin: update member role
+app.patch('/api/users/:id/role', authMiddleware, (req, res) => {
+  if (req.user.role !== 'Admin') {
+    return res.status(403).json({ error: 'Only workspace admins can change roles.' });
+  }
+  const { role } = req.body || {};
+  if (!['Admin', 'Lead', 'Member'].includes(role)) {
+    return res.status(400).json({ error: 'Invalid role.' });
+  }
+  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id);
+  if (!target) return res.status(404).json({ error: 'User not found.' });
+
+  db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, req.params.id);
+  const updated = sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id));
   io.emit('user:updated', updated);
   res.json({ user: updated });
 });
@@ -365,7 +506,6 @@ app.post('/api/channels/dm', authMiddleware, (req, res) => {
     return res.status(404).json({ error: 'Target user not found.' });
   }
 
-  // Find existing DM between these two users
   const existingDms = db.prepare("SELECT id FROM channels WHERE type = 'dm'").all();
   for (const dm of existingDms) {
     const members = db
@@ -405,6 +545,9 @@ app.post('/api/channels/dm', authMiddleware, (req, res) => {
 });
 
 app.post('/api/channels/:id/read', authMiddleware, (req, res) => {
+  if (!canAccessChannel(req.params.id, req.user.id)) {
+    return res.status(403).json({ error: 'Access denied to this channel.' });
+  }
   const now = new Date().toISOString();
   db.prepare(`
     INSERT INTO channel_members (channel_id, user_id, last_read_at)
@@ -416,22 +559,30 @@ app.post('/api/channels/:id/read', authMiddleware, (req, res) => {
 
 // ==================== UPLOADS & MESSAGES ====================
 
-app.post('/api/uploads', authMiddleware, upload.array('files', 5), (req, res) => {
-  const files = (req.files || []).map((f) => ({
-    id: uuid(),
-    name: f.originalname,
-    url: `/uploads/${f.filename}`,
-    size: f.size,
-    mimeType: f.mimetype,
-  }));
-  res.status(201).json({ files });
+app.post('/api/uploads', authMiddleware, (req, res) => {
+  upload.array('files', 5)(req, res, (err) => {
+    if (err) {
+      return res.status(400).json({ error: err.message || 'Upload failed' });
+    }
+    const files = (req.files || []).map((f) => ({
+      id: uuid(),
+      name: f.originalname,
+      url: `/uploads/${f.filename}`,
+      size: f.size,
+      mimeType: f.mimetype,
+    }));
+    res.status(201).json({ files });
+  });
 });
 
 app.get('/api/channels/:id/messages', authMiddleware, (req, res) => {
+  if (!canAccessChannel(req.params.id, req.user.id)) {
+    return res.status(403).json({ error: 'Access denied to this channel.' });
+  }
   const usersMap = getUsersMap();
   const rows = db
     .prepare(
-      'SELECT * FROM messages WHERE channel_id = ? AND parent_id IS NULL ORDER BY created_at ASC LIMIT 200'
+      'SELECT * FROM messages WHERE channel_id = ? AND parent_id IS NULL ORDER BY created_at ASC LIMIT 250'
     )
     .all(req.params.id);
   const messages = rows.map((r) => enrichMessage(r, usersMap));
@@ -444,6 +595,9 @@ app.get('/api/messages/:id/thread', authMiddleware, (req, res) => {
   if (!parentRow) {
     return res.status(404).json({ error: 'Message not found' });
   }
+  if (!canAccessChannel(parentRow.channel_id, req.user.id)) {
+    return res.status(403).json({ error: 'Access denied.' });
+  }
   const replyRows = db
     .prepare('SELECT * FROM messages WHERE parent_id = ? ORDER BY created_at ASC')
     .all(req.params.id);
@@ -455,14 +609,12 @@ app.get('/api/messages/:id/thread', authMiddleware, (req, res) => {
 });
 
 app.post('/api/channels/:id/messages', authMiddleware, (req, res) => {
+  if (!canAccessChannel(req.params.id, req.user.id)) {
+    return res.status(403).json({ error: 'Access denied to this channel.' });
+  }
   const { content = '', parentId = null, attachments = [] } = req.body || {};
   if (!content.trim() && (!Array.isArray(attachments) || attachments.length === 0)) {
     return res.status(400).json({ error: 'Message content or attachment is required.' });
-  }
-
-  const channel = db.prepare('SELECT * FROM channels WHERE id = ?').get(req.params.id);
-  if (!channel) {
-    return res.status(404).json({ error: 'Channel not found' });
   }
 
   const id = uuid();
@@ -481,7 +633,6 @@ app.post('/api/channels/:id/messages', authMiddleware, (req, res) => {
     createdAt
   );
 
-  // Mark sender as having read up to now
   db.prepare(`
     INSERT INTO channel_members (channel_id, user_id, last_read_at)
     VALUES (?, ?, ?)
@@ -509,6 +660,9 @@ app.post('/api/channels/:id/messages', authMiddleware, (req, res) => {
 app.patch('/api/messages/:id', authMiddleware, (req, res) => {
   const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(req.params.id);
   if (!row) return res.status(404).json({ error: 'Message not found' });
+  if (!canAccessChannel(row.channel_id, req.user.id)) {
+    return res.status(403).json({ error: 'Access denied.' });
+  }
 
   const { content, isPinned } = req.body || {};
   if (content !== undefined) {
@@ -542,6 +696,9 @@ app.patch('/api/messages/:id', authMiddleware, (req, res) => {
 app.delete('/api/messages/:id', authMiddleware, (req, res) => {
   const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(req.params.id);
   if (!row) return res.status(404).json({ error: 'Message not found' });
+  if (!canAccessChannel(row.channel_id, req.user.id)) {
+    return res.status(403).json({ error: 'Access denied.' });
+  }
   if (row.user_id !== req.user.id && req.user.role !== 'Admin') {
     return res.status(403).json({ error: 'You cannot delete this message.' });
   }
@@ -559,6 +716,9 @@ app.post('/api/messages/:id/reactions', authMiddleware, (req, res) => {
   if (!emoji) return res.status(400).json({ error: 'Emoji is required' });
   const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(req.params.id);
   if (!row) return res.status(404).json({ error: 'Message not found' });
+  if (!canAccessChannel(row.channel_id, req.user.id)) {
+    return res.status(403).json({ error: 'Access denied.' });
+  }
 
   const existing = db
     .prepare('SELECT id FROM message_reactions WHERE message_id = ? AND user_id = ? AND emoji = ?')
@@ -636,7 +796,12 @@ app.post('/api/tasks', authMiddleware, (req, res) => {
       userId: req.user.id,
       content: `Created **${task.key}** — ${task.title} (${statusLabel(task.status)})`,
       kind: 'task_update',
-      metadata: { taskId: task.id, taskKey: task.key, status: task.status, priority: task.priority },
+      metadata: {
+        taskId: task.id,
+        taskKey: task.key,
+        status: task.status,
+        priority: task.priority,
+      },
     });
   }
 
@@ -687,7 +852,6 @@ app.patch('/api/tasks/:id', authMiddleware, (req, res) => {
   const task = enrichTask(db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id));
   io.emit('task:updated', task);
 
-  // Broadcast status transition to linked channel or #sprint-tracker
   if (status && status !== existing.status) {
     const targetChannel = task.channelId || 'ch-sprint';
     postSystemChannelMessage({
@@ -695,7 +859,12 @@ app.patch('/api/tasks/:id', authMiddleware, (req, res) => {
       userId: req.user.id,
       content: `Moved **${task.key}** — ${task.title} to **${statusLabel(task.status)}**`,
       kind: 'task_update',
-      metadata: { taskId: task.id, taskKey: task.key, status: task.status, priority: task.priority },
+      metadata: {
+        taskId: task.id,
+        taskKey: task.key,
+        status: task.status,
+        priority: task.priority,
+      },
     });
   }
 
@@ -891,7 +1060,6 @@ app.post('/api/time-entries/start', authMiddleware, (req, res) => {
   const now = new Date();
   const nowIso = now.toISOString();
 
-  // Auto-stop any currently running timer for this user
   const running = db
     .prepare('SELECT * FROM time_entries WHERE user_id = ? AND ended_at IS NULL')
     .all(req.user.id);
@@ -910,7 +1078,7 @@ app.post('/api/time-entries/start', authMiddleware, (req, res) => {
     if (task) finalDesc = `${task.key}: ${task.title}`;
   }
   if (!finalDesc) {
-    finalDesc = 'Focused work session';
+    finalDesc = 'Work session';
   }
 
   const id = `te-${uuid().slice(0, 8)}`;
@@ -997,13 +1165,14 @@ app.get('/api/search', authMiddleware, (req, res) => {
   const like = `%${q}%`;
   const usersMap = getUsersMap();
 
-  const channels = getChannelsForUser(req.user.id).filter(
+  const visibleChannels = getChannelsForUser(req.user.id);
+  const channels = visibleChannels.filter(
     (c) =>
       c.displayName.toLowerCase().includes(q.toLowerCase()) ||
       c.description.toLowerCase().includes(q.toLowerCase())
   );
 
-  const visibleChannelIds = new Set(getChannelsForUser(req.user.id).map((c) => c.id));
+  const visibleChannelIds = new Set(visibleChannels.map((c) => c.id));
   const messageRows = db
     .prepare('SELECT * FROM messages WHERE content LIKE ? ORDER BY created_at DESC LIMIT 25')
     .all(like)
@@ -1016,7 +1185,7 @@ app.get('/api/search', authMiddleware, (req, res) => {
     .all(like, like, like);
 
   const userRows = db
-    .prepare('SELECT * FROM users WHERE name LIKE ? OR email LIKE ? OR title LIKE ? LIMIT 15')
+    .prepare('SELECT * FROM users WHERE name LIKE ? OR phone LIKE ? OR title LIKE ? LIMIT 15')
     .all(like, like, like);
 
   res.json({
@@ -1038,5 +1207,5 @@ if (fs.existsSync(clientDist)) {
 
 const PORT = Number(process.env.PORT) || 4000;
 server.listen(PORT, () => {
-  console.log(`DynoMoves Team Tracker API & Socket.IO listening on http://localhost:${PORT}`);
+  console.log(`DynoMoves Team Tracker listening on port ${PORT}`);
 });

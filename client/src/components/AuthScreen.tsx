@@ -1,30 +1,21 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
+  Briefcase,
   CheckCircle2,
   Clock,
+  Eye,
+  EyeOff,
   Lock,
-  Mail,
   MessageSquare,
   Moon,
-  Sparkles,
+  Phone,
+  ShieldCheck,
   Sun,
   User as UserIcon,
-  Briefcase,
-  Zap,
 } from 'lucide-react';
 import { apiRequest, setStoredToken } from '../lib/api';
 import type { User } from '../types';
-
-interface DemoAccount {
-  id: string;
-  name: string;
-  email: string;
-  role: string;
-  title: string;
-  avatarColor: string;
-  avatarInitials: string;
-}
 
 interface AuthScreenProps {
   onAuthenticated: (user: User, token: string) => void;
@@ -37,18 +28,24 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   isDark,
   onToggleTheme,
 }) => {
+  const [initialized, setInitialized] = useState<boolean>(true);
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [name, setName] = useState('');
   const [title, setTitle] = useState('');
-  const [email, setEmail] = useState('alex@dynomoves.io');
-  const [password, setPassword] = useState('password123');
+  const [phone, setPhone] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [demoAccounts, setDemoAccounts] = useState<DemoAccount[]>([]);
 
   useEffect(() => {
-    apiRequest<{ accounts: DemoAccount[] }>('/api/auth/demo-accounts')
-      .then((res) => setDemoAccounts(res.accounts || []))
+    apiRequest<{ initialized: boolean }>('/api/auth/status')
+      .then((res) => {
+        setInitialized(res.initialized);
+        if (!res.initialized) {
+          setMode('register');
+        }
+      })
       .catch(() => {});
   }, []);
 
@@ -60,8 +57,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register';
       const body =
         mode === 'login'
-          ? { email, password }
-          : { name, email, password, title: title || 'Team Member' };
+          ? { phone, password }
+          : { name, phone, password, title: title.trim() || undefined };
 
       const data = await apiRequest<{ token: string; user: User }>(endpoint, {
         method: 'POST',
@@ -76,30 +73,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
   }
 
-  async function handleQuickLogin(accEmail: string) {
-    setError('');
-    setLoading(true);
-    try {
-      const data = await apiRequest<{ token: string; user: User }>('/api/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({ email: accEmail, password: 'password123' }),
-      });
-      setStoredToken(data.token);
-      onAuthenticated(data.user, data.token);
-    } catch (err: any) {
-      setError(err.message || 'Quick login failed');
-    } finally {
-      setLoading(false);
-    }
-  }
-
   return (
     <div className="min-h-screen surface-canvas text-ink flex flex-col lg:flex-row relative overflow-hidden">
-      {/* Subtle ambient background glows */}
+      {/* Ambient DynoMoves glows */}
       <div className="pointer-events-none absolute -top-40 -left-40 w-[520px] h-[520px] rounded-full bg-[#59B347]/15 blur-[120px]" />
       <div className="pointer-events-none absolute -bottom-40 -right-40 w-[520px] h-[520px] rounded-full bg-[#F0E113]/12 blur-[120px]" />
 
-      {/* Top right theme toggle */}
+      {/* Theme toggle */}
       <button
         onClick={onToggleTheme}
         className="absolute top-5 right-5 z-20 p-2.5 rounded-xl surface-card hover-surface text-ink-2 transition-colors cursor-pointer"
@@ -108,7 +88,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
       </button>
 
-      {/* Left Brand Showcase */}
+      {/* Left Brand Panel */}
       <div className="hidden lg:flex lg:w-[48%] xl:w-[50%] flex-col justify-between p-12 xl:p-16 border-r border-hairline surface-sidebar relative">
         <div>
           <div className="inline-flex flex-col gap-1.5">
@@ -117,20 +97,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               alt="DynoMoves"
               className="h-9 w-auto object-contain object-left drop-shadow-xs"
             />
-            <div className="text-xs text-ink-3 font-medium">Team Tracker & Real-Time Workspace</div>
+            <div className="text-xs text-ink-3 font-medium">Team Tracker & Internal Workspace</div>
           </div>
 
           <div className="mt-14 max-w-lg">
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-500/10 text-indigo-500 dark:text-indigo-400 text-xs font-medium mb-5">
-              <Sparkles className="w-3.5 h-3.5" />
-              Slack-speed chat meets Linear-grade tracking
-            </div>
             <h1 className="text-4xl xl:text-[42px] font-bold tracking-tight leading-[1.12]">
-              One live command center for the entire DynoMoves team.
+              One workspace for the entire DynoMoves team.
             </h1>
             <p className="mt-4 text-ink-2 text-[15px] leading-relaxed">
-              Coordinate in channels and threads, move sprint tasks across your Kanban board,
-              post morning check-ins, and track live billable hours — all synced in real time.
+              Coordinate across channels and direct messages, manage tasks on your sprint board,
+              track daily attendance and check-ins, and log work hours in real time.
             </p>
           </div>
 
@@ -139,17 +115,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               {
                 icon: MessageSquare,
                 title: 'Channels, DMs, Threads & File Sharing',
-                desc: 'Real-time Socket.IO messaging with typing indicators, reactions, and pinned posts.',
+                desc: 'Real-time messaging with threaded replies, reactions, pinned updates, and attachments.',
               },
               {
                 icon: CheckCircle2,
-                title: 'Live Sprint Task Board',
-                desc: 'Assign priorities, move tickets across columns, and auto-broadcast updates to channels.',
+                title: 'Team Task & Sprint Board',
+                desc: 'Assign priorities, move tasks across stages, and notify channels automatically.',
               },
               {
                 icon: Clock,
-                title: 'Attendance, Standups & Time Analytics',
-                desc: 'Clock in/out, share daily moods & blockers, and monitor live task timers & workload.',
+                title: 'Attendance, Check-ins & Time Tracking',
+                desc: 'Clock in/out, publish daily standups, and track billable hours and team workload.',
               },
             ].map((item) => (
               <div
@@ -169,14 +145,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         </div>
 
         <div className="text-xs text-ink-3 flex items-center justify-between pt-6 border-t border-hairline">
-          <span>DynoMoves Workspace · Local SQLite + Socket.IO</span>
-          <span className="font-mono-num">v1.0 · Real-time Ready</span>
+          <span>© {new Date().getFullYear()} DynoMoves</span>
+          <span className="inline-flex items-center gap-1.5">
+            <ShieldCheck className="w-3.5 h-3.5 text-indigo-500" /> Secured Workspace
+          </span>
         </div>
       </div>
 
-      {/* Right Login / Register Panel */}
+      {/* Right Auth Form Panel */}
       <div className="flex-1 flex items-center justify-center p-6 sm:p-10 relative z-10">
-        <div className="w-full max-w-[440px]">
+        <div className="w-full max-w-[420px]">
           {/* Mobile logo */}
           <div className="flex lg:hidden flex-col gap-1 mb-8">
             <img
@@ -184,7 +162,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               alt="DynoMoves"
               className="h-8 w-auto object-contain object-left"
             />
-            <div className="text-xs text-ink-3">Team Tracker & Workspace</div>
+            <div className="text-xs text-ink-3">Team Tracker & Internal Workspace</div>
           </div>
 
           <div className="surface-card rounded-2xl p-7 shadow-xl shadow-black/5 dark:shadow-black/30">
@@ -209,8 +187,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 onClick={() => {
                   setMode('register');
                   setError('');
-                  setEmail('');
-                  setPassword('');
                 }}
                 className={`py-2 text-sm font-medium rounded-lg transition-all cursor-pointer ${
                   mode === 'register'
@@ -218,18 +194,24 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     : 'text-ink-2 hover:text-ink'
                 }`}
               >
-                Create Account
+                {initialized ? 'Create Account' : 'Admin Setup'}
               </button>
             </div>
 
             <div className="mb-5">
               <h2 className="text-xl font-bold tracking-tight">
-                {mode === 'login' ? 'Welcome back' : 'Join DynoMoves'}
+                {mode === 'login'
+                  ? 'Sign in to DynoMoves'
+                  : initialized
+                  ? 'Create your account'
+                  : 'Set up Workspace Admin'}
               </h2>
               <p className="text-xs text-ink-2 mt-1">
                 {mode === 'login'
-                  ? 'Sign in to access your channels, tasks, and live timer.'
-                  : 'Create your teammate profile to start collaborating immediately.'}
+                  ? 'Enter your registered phone number and password.'
+                  : initialized
+                  ? 'Register with your phone number to join the DynoMoves workspace.'
+                  : 'Create the first administrator account for your DynoMoves workspace.'}
               </p>
             </div>
 
@@ -239,7 +221,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               </div>
             )}
 
-            <form onSubmit={handleSubmit} className="space-y-3.5">
+            <form onSubmit={handleSubmit} className="space-y-4">
               {mode === 'register' && (
                 <>
                   <div>
@@ -251,16 +233,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       <input
                         type="text"
                         required
+                        minLength={2}
+                        autoComplete="name"
                         value={name}
                         onChange={(e) => setName(e.target.value)}
-                        placeholder="e.g. Taylor Kim"
+                        placeholder="Enter your full name"
                         className="w-full pl-9 pr-3 py-2.5 rounded-xl surface-subtle border border-hairline text-sm outline-none focus:border-indigo-500 transition-colors"
                       />
                     </div>
                   </div>
+
                   <div>
                     <label className="block text-xs font-medium text-ink-2 mb-1.5">
-                      Role / Title
+                      Role / Title <span className="text-ink-3 font-normal">(optional)</span>
                     </label>
                     <div className="relative">
                       <Briefcase className="w-4 h-4 text-ink-3 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -268,7 +253,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                         type="text"
                         value={title}
                         onChange={(e) => setTitle(e.target.value)}
-                        placeholder="e.g. Operations Specialist"
+                        placeholder="e.g. Operations Lead"
                         className="w-full pl-9 pr-3 py-2.5 rounded-xl surface-subtle border border-hairline text-sm outline-none focus:border-indigo-500 transition-colors"
                       />
                     </div>
@@ -277,15 +262,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               )}
 
               <div>
-                <label className="block text-xs font-medium text-ink-2 mb-1.5">Work Email</label>
+                <label className="block text-xs font-medium text-ink-2 mb-1.5">
+                  Phone Number
+                </label>
                 <div className="relative">
-                  <Mail className="w-4 h-4 text-ink-3 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <Phone className="w-4 h-4 text-ink-3 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
-                    type="email"
+                    type="tel"
                     required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@dynomoves.io"
+                    autoComplete="tel"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="+91 98765 43210"
                     className="w-full pl-9 pr-3 py-2.5 rounded-xl surface-subtle border border-hairline text-sm outline-none focus:border-indigo-500 transition-colors"
                   />
                 </div>
@@ -296,14 +284,25 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 <div className="relative">
                   <Lock className="w-4 h-4 text-ink-3 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
-                    type="password"
+                    type={showPassword ? 'text' : 'password'}
                     required
-                    minLength={6}
+                    minLength={mode === 'register' ? 8 : 1}
+                    autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="At least 6 characters"
-                    className="w-full pl-9 pr-3 py-2.5 rounded-xl surface-subtle border border-hairline text-sm outline-none focus:border-indigo-500 transition-colors"
+                    placeholder={
+                      mode === 'register' ? 'Minimum 8 characters' : 'Enter your password'
+                    }
+                    className="w-full pl-9 pr-10 py-2.5 rounded-xl surface-subtle border border-hairline text-sm outline-none focus:border-indigo-500 transition-colors"
                   />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-ink-3 hover:text-ink cursor-pointer"
+                    tabIndex={-1}
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
                 </div>
               </div>
 
@@ -315,50 +314,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 {loading
                   ? 'Please wait...'
                   : mode === 'login'
-                  ? 'Sign in to Workspace'
-                  : 'Create Workspace Account'}
+                  ? 'Sign In'
+                  : initialized
+                  ? 'Create Account'
+                  : 'Create Admin Account'}
                 <ArrowRight className="w-4 h-4" />
               </button>
             </form>
-
-            {/* Quick Demo Accounts */}
-            {demoAccounts.length > 0 && (
-              <div className="mt-6 pt-5 border-t border-hairline">
-                <div className="flex items-center justify-between mb-3">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-3">
-                    Instant Demo Sign-In
-                  </span>
-                  <span className="text-[11px] text-ink-3 font-mono-num">pass: password123</span>
-                </div>
-                <div className="grid grid-cols-1 gap-2">
-                  {demoAccounts.slice(0, 4).map((acc) => (
-                    <button
-                      key={acc.id}
-                      type="button"
-                      disabled={loading}
-                      onClick={() => handleQuickLogin(acc.email)}
-                      className="flex items-center justify-between px-3 py-2 rounded-xl surface-subtle hover-surface border border-transparent hover:border-hairline transition-all text-left cursor-pointer group"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div
-                          className="w-7 h-7 rounded-lg flex items-center justify-center text-[11px] font-semibold text-white shrink-0"
-                          style={{ backgroundColor: acc.avatarColor }}
-                        >
-                          {acc.avatarInitials}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold truncate">{acc.name}</div>
-                          <div className="text-[11px] text-ink-3 truncate">{acc.title}</div>
-                        </div>
-                      </div>
-                      <span className="text-[11px] font-medium text-indigo-500 dark:text-indigo-400 opacity-80 group-hover:opacity-100 shrink-0 ml-2">
-                        Sign in →
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
           </div>
         </div>
       </div>
